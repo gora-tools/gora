@@ -1,22 +1,29 @@
 """Unit tests for the bounded GitHub adapter (no network — httpx2.MockTransport)."""
 
 import base64
+import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx2
 import pytest
 
-from gora.adapters.github import GitHubAdapter, GitHubError, PullRequest
+from gora.adapters.github import GitHubAdapter, GitHubError, PullRequest, TagExistsError
 from gora.adapters.github._http import GITHUB_API
 from gora.audit.logger import AuditLogger
 from gora.domain.release import identifiers
+from gora.domain.release.tags import Tag
 from tests.audit_fakes import intercept_transport, mock_transport
 from tests.unit.test_github_reader import DEEP, replay
 from tests.unit.test_identifiers import INVALID_REPOS
 
 REPO = "owner/repo"
+
+# Git object names, as GitHub answers them: a written file's commit, and others.
+COMMIT = "c0" * 20
+OTHER_COMMIT = "d1" * 20
 
 _PULL_REQUEST = {
     "number": 7,
@@ -122,19 +129,19 @@ def test_commit_file_audited_and_returns_sha() -> None:
         assert request.method == "PUT"
         assert request.url.path == f"/repos/{REPO}/contents/release-manifest.yaml"
         captured.update(json.loads(request.content))
-        return httpx2.Response(200, json={"commit": {"sha": "commit123"}})
+        return httpx2.Response(200, json={"commit": {"sha": COMMIT}})
 
     audit = _CapturingAudit()
     sha = _adapter(handler, audit).commit_file(
         "release-manifest.yaml", "hello: world\n", "feature", "update manifest", sha="old"
     )
 
-    assert sha == "commit123"
+    assert sha == COMMIT
     assert base64.b64decode(captured["content"]).decode() == "hello: world\n"
     assert captured["branch"] == "feature"
     assert captured["sha"] == "old"
     assert audit.events[0]["action"] == "github.commit_file"
-    assert audit.events[0]["details"]["commit"] == "commit123"
+    assert audit.events[0]["details"]["commit"] == COMMIT
 
 
 def test_create_pull_request_audited() -> None:
@@ -242,6 +249,7 @@ OPERATIONS = {
     "find_open_pull_request": lambda a: a.find_open_pull_request("b"),
     "create_pull_request": lambda a: a.create_pull_request("b", "main", "t", "body"),
     "get_pull_request_status": lambda a: a.get_pull_request_status(7),
+    "create_tag": lambda a: a.create_tag("v1.2.0-rc", COMMIT, "gora 1.2.0-rc\n"),
 }
 
 
@@ -313,7 +321,7 @@ def test_a_content_path_over_the_cap_is_a_value_error_before_any_request(length:
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         called.append(request)
-        return httpx2.Response(200, json={"commit": {"sha": "c"}})
+        return httpx2.Response(200, json={"commit": {"sha": COMMIT}})
 
     adapter = GitHubAdapter(REPO, SENTINEL, audit=audit, transport=mock_transport(handler))
 
@@ -418,7 +426,7 @@ def test_a_content_path_is_percent_encoded_except_its_slashes() -> None:
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append((request.method, _path_of(request)))
-        return httpx2.Response(200, json={"commit": {"sha": "c"}})
+        return httpx2.Response(200, json={"commit": {"sha": COMMIT}})
 
     _sentinel_adapter(handler).commit_file("deploy/a b#.yaml", "x", "feat/x", "m")
 
@@ -439,7 +447,7 @@ def test_a_content_path_that_would_leave_its_path_is_a_caller_s_error_and_sends_
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx2.Response(200, json={"sha": "blob", "commit": {"sha": "c"}})
+        return httpx2.Response(200, json={"sha": "blob", "commit": {"sha": COMMIT}})
 
     with pytest.raises(ValueError, match="a part of a path must not be empty"):
         _sentinel_adapter(handler).commit_file(path, "x", "feat/x", "m")
@@ -462,6 +470,7 @@ def test_the_adapter_has_exactly_these_public_methods() -> None:
         "commit_file",
         "create_branch",
         "create_pull_request",
+        "create_tag",
         "find_open_pull_request",
         "get_pull_request_status",
     ]
@@ -469,7 +478,7 @@ def test_the_adapter_has_exactly_these_public_methods() -> None:
 
 # One body that every write can read its answer from.
 _WRITE_RESPONSE = {
-    "commit": {"sha": "c"},
+    "commit": {"sha": COMMIT},
     "number": 7,
     "html_url": "u",
     "state": "open",
@@ -521,3 +530,644 @@ def test_create_pull_request_sends_a_head_a_base_a_title_and_a_body() -> None:
 
     body = {"head": "feature", "base": "main", "title": "t", "body": "b"}
     assert sent == [("POST", f"/repos/{REPO}/pulls", body)]
+
+
+# --- the writer's answers are read as the reader reads its own ------------------------------
+
+PULL_REQUEST_READS: dict[str, Callable[[GitHubAdapter], object]] = {
+    "create_pull_request": lambda a: a.create_pull_request("b", "main", "t", "body"),
+    "get_pull_request_status": lambda a: a.get_pull_request_status(7),
+    "find_open_pull_request": lambda a: a.find_open_pull_request("b"),
+}
+
+
+def _pull_request_json(**fields: str | None) -> bytes:
+    """A pull request as the host sends it; a field is its raw JSON, and None leaves it out."""
+    values: dict[str, str | None] = {
+        "number": "7",
+        "html_url": '"u"',
+        "state": '"open"',
+        "head": '{"ref": "feature"}',
+        "base": '{"ref": "main"}',
+        "title": '"t"',
+    }
+    values.update(fields)
+    members = [f'"{key}": {value}' for key, value in values.items() if value is not None]
+    return ("{" + ", ".join(members) + "}").encode()
+
+
+def _answering(operation: str, body: bytes) -> bytes:
+    """The body an operation reads: the search for a pull request answers a list of them."""
+    return b"[" + body + b"]" if operation == "find_open_pull_request" else body
+
+
+def _pull_request_reader(operation: str, body: bytes, audit: AuditLogger) -> object:
+    answer = _answering(operation, body)
+    adapter = _adapter(lambda request: httpx2.Response(200, content=answer), audit)
+    return PULL_REQUEST_READS[operation](adapter)
+
+
+@pytest.mark.parametrize("operation", sorted(PULL_REQUEST_READS))
+@pytest.mark.parametrize(
+    "number",
+    ["1e400", "-1e400", "true", "false", '"7"', "0", "-3", "7.0", "1.5", "null", "[7]", str(2**63)],
+)
+def test_a_pull_request_number_that_is_not_an_int_in_range_is_a_github_error(
+    operation: str, number: str
+) -> None:
+    """``int(1e400)`` was an ``OverflowError`` that left the adapter after the pull request was
+    made; ``int(True)`` was 1. The number is exactly an int from 1 to 2**63 - 1."""
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        _pull_request_reader(operation, _pull_request_json(number=number), audit)
+
+    assert audit.events == []
+
+
+@pytest.mark.parametrize("operation", sorted(PULL_REQUEST_READS))
+@pytest.mark.parametrize("number", [1, 2**63 - 1])
+def test_a_pull_request_number_at_either_end_of_the_range_is_read(
+    operation: str, number: int
+) -> None:
+    pr = _pull_request_reader(operation, _pull_request_json(number=str(number)), AuditLogger())
+
+    assert isinstance(pr, PullRequest)
+    assert pr.number == number
+
+
+BAD_FIELDS = {
+    "no-html_url": {"html_url": None},
+    "html_url-a-number": {"html_url": "5"},
+    "state-null": {"state": "null"},
+    "no-title": {"title": None},
+    "title-a-list": {"title": '["t"]'},
+    "no-head": {"head": None},
+    "head-a-string": {"head": '"feature"'},
+    "head-without-ref": {"head": "{}"},
+    "head-ref-a-number": {"head": '{"ref": 5}'},
+    "no-base": {"base": None},
+    "base-null": {"base": "null"},
+    "base-without-ref": {"base": '{"name": "main"}'},
+    "base-ref-null": {"base": '{"ref": null}'},
+}
+
+
+@pytest.mark.parametrize("operation", sorted(PULL_REQUEST_READS))
+@pytest.mark.parametrize("fields", list(BAD_FIELDS.values()), ids=list(BAD_FIELDS))
+def test_a_pull_request_field_that_is_not_a_string_is_a_github_error_and_has_no_default(
+    operation: str, fields: dict[str, str | None]
+) -> None:
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        _pull_request_reader(operation, _pull_request_json(**fields), audit)
+
+    assert audit.events == []
+
+
+@pytest.mark.parametrize(
+    "commit",
+    [
+        '{"sha": "c"}',
+        '{"sha": "' + COMMIT.upper() + '"}',
+        '{"sha": "' + COMMIT[:-1] + '"}',
+        '{"sha": 7}',
+        '{"sha": null}',
+        "{}",
+        '"' + COMMIT + '"',
+        "null",
+    ],
+)
+def test_a_commit_sha_that_is_not_a_git_object_name_is_a_github_error(commit: str) -> None:
+    audit = _CapturingAudit()
+    adapter = _adapter(
+        lambda request: httpx2.Response(200, content=f'{{"commit": {commit}}}'.encode()), audit
+    )
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        adapter.commit_file("release-manifest.yaml", "x", "feature", "m")
+
+    assert audit.events == []
+
+
+@pytest.mark.parametrize("body", ["{}", "null", "0", '""', "false", "7", '{"number": 5}'])
+def test_a_search_answer_that_is_not_a_list_is_a_github_error_not_no_pull_request(
+    body: str,
+) -> None:
+    """A falsy body, ``{}``, ``null``, ``0``, ``""`` or ``false``, was "no open pull request"."""
+    adapter = _adapter(lambda request: httpx2.Response(200, content=body.encode()))
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        adapter.find_open_pull_request("feature")
+
+
+@pytest.mark.parametrize("item", ["1", '"x"', "null", "[]", "[1]"])
+def test_a_search_answer_whose_item_is_not_an_object_is_a_github_error(item: str) -> None:
+    adapter = _adapter(lambda request: httpx2.Response(200, content=f"[{item}]".encode()))
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        adapter.find_open_pull_request("feature")
+
+
+def test_an_empty_list_is_no_open_pull_request() -> None:
+    adapter = _adapter(lambda request: httpx2.Response(200, content=b"[]"))
+
+    assert adapter.find_open_pull_request("feature") is None
+
+
+# --- create_tag -------------------------------------------------------------------------------
+
+TAG = "v1.2.0-rc"
+MESSAGE = "gora 1.2.0-rc\n\nGora-candidate: gora 1.2.0-rc sha256:" + "0" * 64 + "\n"
+TAG_BODY = {"tag": TAG, "message": MESSAGE, "object": COMMIT, "type": "commit"}
+
+
+@dataclass
+class Fault:
+    """What goes wrong with one kind of request of ``GitHost``."""
+
+    status: int | None = None  # answer with this error status
+    error: type[httpx2.RequestError] | None = None  # or raise this transport error
+    after: bool = False  # the request takes effect first, and then fails
+    on: int | None = None  # only the nth request of its kind
+    before: Callable[[], None] | None = None  # something else happens first: another writer
+    change: Callable[[Any], Any] | None = None  # the answer, with a defect; the status is kept
+    effective: bool = True  # with ``change``: whether the request took effect
+
+
+class GitHost:
+    """A stateful fake of the five endpoints ``create_tag`` uses.
+
+    It holds refs and tag objects, records each request (method, path under the repository, JSON
+    body) and fails a kind of request, by method and route, as a ``Fault`` says.
+    """
+
+    def __init__(self) -> None:
+        self.refs: dict[str, tuple[str, str]] = {}  # tag name -> (object type, sha)
+        self.objects: dict[str, dict[str, str]] = {}  # sha -> tag, message, object, type
+        self.requests: list[tuple[str, str, Any]] = []
+        self.faults: dict[tuple[str, str], Fault] = {}
+        self._counts: dict[tuple[str, str], int] = {}
+
+    def add_tag(self, name: str, commit: str, message: str, *, kind: str = "commit") -> str:
+        """Another writer made an annotated tag; its object is ``kind``."""
+        sha = hashlib.sha1(f"{name} {commit} {message} {kind}".encode()).hexdigest()
+        self.objects[sha] = {"tag": name, "message": message, "object": commit, "type": kind}
+        self.refs[name] = ("tag", sha)
+        return sha
+
+    def add_lightweight(self, name: str, commit: str) -> None:
+        self.refs[name] = ("commit", commit)
+
+    def fail(self, method: str, route: str, **fault: Any) -> None:
+        self.faults[(method, route)] = Fault(**fault)
+
+    def writes(self) -> list[tuple[str, str, Any]]:
+        return [request for request in self.requests if request[0] != "GET"]
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        method = request.method
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        body = json.loads(request.content) if request.content else None
+        self.requests.append((method, path, body))
+        key = (method, self._route(path))
+        self._counts[key] = self._counts.get(key, 0) + 1
+        fault = self.faults.get(key)
+        if fault is not None and fault.on not in (None, self._counts[key]):
+            fault = None
+        if fault is not None and fault.before is not None:
+            fault.before()
+        if fault is not None and not fault.after and fault.change is None:
+            return self._failing(fault, request)
+        effective = fault is None or fault.effective
+        status, answer = self._serve(method, path, body, effective)
+        if fault is None:
+            return httpx2.Response(status, json=answer)
+        if fault.change is not None:
+            return httpx2.Response(status, json=fault.change(answer))
+        return self._failing(fault, request)
+
+    @staticmethod
+    def _route(path: str) -> str:
+        for prefix, route in (
+            ("/git/matching-refs/tags/", "matching-refs"),
+            ("/git/ref/tags/", "ref"),
+            ("/git/tags", "tags"),
+            ("/git/refs", "refs"),
+        ):
+            if path.startswith(prefix):
+                return route
+        raise AssertionError(f"a request to a path the fake does not serve: {path}")
+
+    @staticmethod
+    def _failing(fault: Fault, request: httpx2.Request) -> httpx2.Response:
+        if fault.error is not None:
+            raise fault.error("boom", request=request)
+        assert fault.status is not None
+        return httpx2.Response(fault.status, json={"message": "Validation failed"})
+
+    def _serve(self, method: str, path: str, body: Any, effective: bool) -> tuple[int, Any]:
+        if method == "GET" and path.startswith("/git/matching-refs/tags/"):
+            asked = "refs/tags/" + path.removeprefix("/git/matching-refs/tags/")
+            return 200, [
+                {"ref": f"refs/tags/{name}", "object": {"type": kind, "sha": sha}}
+                for name, (kind, sha) in self.refs.items()
+                if f"refs/tags/{name}".startswith(asked)
+            ]
+        if method == "GET" and path.startswith("/git/ref/tags/"):
+            name = path.removeprefix("/git/ref/tags/")
+            if name not in self.refs:
+                return 404, {"message": "Not Found"}
+            kind, sha = self.refs[name]
+            return 200, {"ref": f"refs/tags/{name}", "object": {"type": kind, "sha": sha}}
+        if method == "GET" and path.startswith("/git/tags/"):
+            sha = path.removeprefix("/git/tags/")
+            held = self.objects.get(sha)
+            if held is None:
+                return 404, {"message": "Not Found"}
+            return 200, {
+                "sha": sha,
+                "tag": held["tag"],
+                "message": held["message"],
+                "object": {"type": held["type"], "sha": held["object"]},
+            }
+        if method == "POST" and path == "/git/tags":
+            sha = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()
+            if effective:
+                self.objects[sha] = {
+                    "tag": body["tag"],
+                    "message": body["message"],
+                    "object": body["object"],
+                    "type": body["type"],
+                }
+            return 201, {
+                "sha": sha,
+                "tag": body["tag"],
+                "message": body["message"],
+                "object": {"type": body["type"], "sha": body["object"]},
+            }
+        if method == "POST" and path == "/git/refs":
+            name = body["ref"].removeprefix("refs/tags/")
+            if name in self.refs:
+                return 422, {"message": "Reference already exists"}
+            if effective:
+                self.refs[name] = ("tag", body["sha"])
+            return 201, {"ref": body["ref"], "object": {"type": "tag", "sha": body["sha"]}}
+        raise AssertionError(f"a request the fake does not serve: {method} {path}")
+
+
+def _tagger(host: GitHost, audit: AuditLogger) -> GitHubAdapter:
+    return GitHubAdapter(REPO, "ghs_-test-token", audit=audit, transport=mock_transport(host))
+
+
+def _outcome(audit: _CapturingAudit) -> str:
+    """The outcome of the one ``github.create_tag`` event the call ended in."""
+    events = [e for e in audit.events if e["action"] == "github.create_tag"]
+    assert len(events) == 1
+    details = events[0]["details"]
+    assert details["repo"] == REPO
+    assert set(details) <= {"repo", "name", "commit", "outcome", "object"}
+    return str(details["outcome"])
+
+
+def _actions(audit: _CapturingAudit) -> list[str]:
+    return [str(e["action"]) for e in audit.events]
+
+
+@pytest.mark.parametrize("name", ["", "main", "v1", "v1.2.0 rc", "../v1.0.0", "/v1.0.0", 7])
+def test_a_name_that_is_not_a_version_tag_is_a_caller_s_error_and_sends_nothing(name: Any) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+
+    with pytest.raises(ValueError):
+        _tagger(host, audit).create_tag(name, COMMIT, MESSAGE)
+
+    assert host.requests == []
+    assert audit.events == []
+
+
+@pytest.mark.parametrize(
+    "commit", ["", "abc", COMMIT.upper(), COMMIT[:-1], COMMIT + "0", "g" * 40, None, 7]
+)
+def test_a_commit_that_is_not_a_git_object_name_is_a_caller_s_error_and_sends_nothing(
+    commit: Any,
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+
+    with pytest.raises(ValueError):
+        _tagger(host, audit).create_tag(TAG, commit, MESSAGE)
+
+    assert host.requests == []
+    assert audit.events == []
+
+
+@pytest.mark.parametrize("message", ["", None, 5, b"x"])
+def test_a_message_that_is_not_a_non_empty_string_is_a_caller_s_error_and_sends_nothing(
+    message: Any,
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+
+    with pytest.raises(ValueError):
+        _tagger(host, audit).create_tag(TAG, COMMIT, message)
+
+    assert host.requests == []
+    assert audit.events == []
+
+
+@pytest.mark.parametrize(("name", "asked"), [(TAG, "v"), ("api/v1.2.0-rc", "api/v")])
+def test_a_missing_tag_is_made_as_an_object_and_then_a_ref(name: str, asked: str) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+
+    tag = _tagger(host, audit).create_tag(name, COMMIT, MESSAGE)
+
+    assert tag == Tag(name, COMMIT, MESSAGE)
+    _, object_sha = host.refs[name]
+    assert host.requests == [
+        ("GET", f"/git/matching-refs/tags/{asked}", None),
+        ("POST", "/git/tags", {**TAG_BODY, "tag": name}),
+        ("POST", "/git/refs", {"ref": f"refs/tags/{name}", "sha": object_sha}),
+    ]
+    assert [(e["action"], e["details"]) for e in audit.events] == [
+        (
+            "github.create_tag_object",
+            {"repo": REPO, "name": name, "commit": COMMIT, "object": object_sha},
+        ),
+        (
+            "github.create_tag",
+            {
+                "repo": REPO,
+                "name": name,
+                "commit": COMMIT,
+                "outcome": "created",
+                "object": object_sha,
+            },
+        ),
+    ]
+    assert "Gora-candidate" not in json.dumps(audit.events)  # no message text in an event
+
+
+def test_a_tag_whose_name_only_starts_with_the_name_is_not_the_tag() -> None:
+    """``matching-refs`` matches a prefix: only the exact name counts, and no 404 is read."""
+    host, audit = GitHost(), _CapturingAudit()
+    host.add_tag("v1.2.0-rc-2", OTHER_COMMIT, "other\n")
+
+    tag = _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert tag == Tag(TAG, COMMIT, MESSAGE)
+    assert [method for method, _, _ in host.requests] == ["GET", "POST", "POST"]
+    assert _outcome(audit) == "created"
+
+
+@pytest.mark.parametrize("name", [TAG, "api/v1.2.0-rc"])
+def test_a_tag_that_is_there_as_asked_is_returned_and_nothing_is_written(name: str) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.add_tag(name, COMMIT, MESSAGE)
+
+    tag = _tagger(host, audit).create_tag(name, COMMIT, MESSAGE)
+
+    assert tag == Tag(name, COMMIT, MESSAGE)
+    assert host.writes() == []
+    assert _actions(audit) == ["github.create_tag"]
+    assert _outcome(audit) == "present"
+
+
+CONFLICTS: dict[str, Callable[[GitHost], object]] = {
+    "another-commit": lambda host: host.add_tag(TAG, OTHER_COMMIT, MESSAGE),
+    "another-message": lambda host: host.add_tag(TAG, COMMIT, MESSAGE + "x"),
+    "message-without-its-last-newline": lambda host: host.add_tag(TAG, COMMIT, MESSAGE[:-1]),
+    "message-with-a-newline-more": lambda host: host.add_tag(TAG, COMMIT, MESSAGE + "\n"),
+    "a-lightweight-tag": lambda host: host.add_lightweight(TAG, COMMIT),
+}
+
+
+@pytest.mark.parametrize("conflict", list(CONFLICTS.values()), ids=list(CONFLICTS))
+def test_a_tag_that_is_there_with_another_commit_or_message_is_refused_and_nothing_is_written(
+    conflict: Callable[[GitHost], object],
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    conflict(host)
+    before = dict(host.refs)
+
+    with pytest.raises(TagExistsError) as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert isinstance(info.value, GitHubError)
+    assert "never moves" in str(info.value)
+    assert COMMIT not in str(info.value)
+    assert "Gora-candidate" not in str(info.value)
+    assert host.writes() == []
+    assert host.refs == before
+    assert _actions(audit) == ["github.create_tag"]
+    assert _outcome(audit) == "refused"
+
+
+def test_a_ref_that_fails_with_422_after_another_writer_made_the_same_tag_is_present() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", status=422, before=lambda: host.add_tag(TAG, COMMIT, MESSAGE))
+
+    tag = _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert tag == Tag(TAG, COMMIT, MESSAGE)
+    assert [m + " " + p.split("/")[2] for m, p, _ in host.requests] == [
+        "GET matching-refs",
+        "POST tags",
+        "POST refs",
+        "GET matching-refs",
+        "GET ref",
+        "GET tags",
+    ]
+    assert _actions(audit) == ["github.create_tag_object", "github.create_tag"]
+    assert _outcome(audit) == "present"
+
+
+def test_a_ref_that_fails_with_422_after_another_writer_made_another_tag_is_refused() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", status=422, before=lambda: host.add_tag(TAG, OTHER_COMMIT, MESSAGE))
+
+    with pytest.raises(TagExistsError):
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert len([r for r in host.requests if r[:2] == ("POST", "/git/refs")]) == 1
+    assert host.refs[TAG][0] == "tag"
+    assert host.objects[host.refs[TAG][1]]["object"] == OTHER_COMMIT  # never moved
+    assert _outcome(audit) == "refused"
+
+
+def test_a_ref_that_fails_with_422_and_leaves_none_is_failed_with_its_own_error() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", status=422)
+
+    with pytest.raises(GitHubError) as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert not isinstance(info.value, TagExistsError)
+    assert str(info.value) == f"POST /repos/{REPO}/git/refs -> 422: Validation failed"
+    assert host.refs == {}
+    # The object was made and no ref names it; the write is never retried.
+    assert len([r for r in host.requests if r[:2] == ("POST", "/git/refs")]) == 1
+    assert _actions(audit) == ["github.create_tag_object", "github.create_tag"]
+    assert _outcome(audit) == "failed"
+
+
+def test_a_ref_that_times_out_after_it_was_made_is_present() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", error=httpx2.ReadTimeout, after=True)
+
+    tag = _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert tag == Tag(TAG, COMMIT, MESSAGE)
+    assert len(host.writes()) == 2  # the object and the ref, once each
+    assert _outcome(audit) == "present"
+
+
+def test_a_ref_that_fails_to_connect_is_failed_with_its_own_error() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", error=httpx2.ConnectError)
+
+    with pytest.raises(GitHubError, match="ConnectError"):
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert host.refs == {}
+    assert _outcome(audit) == "failed"
+
+
+@pytest.mark.parametrize("made", [False, True], ids=["no-ref", "ref-made"])
+def test_a_read_again_that_fails_leaves_the_error_of_the_ref_and_a_later_call_settles_it(
+    made: bool,
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", error=httpx2.ReadTimeout, after=made)
+    host.fail("GET", "matching-refs", status=500, on=2)
+
+    with pytest.raises(GitHubError) as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert str(info.value).startswith(f"POST /repos/{REPO}/git/refs failed")
+    assert "ReadTimeout" in str(info.value)
+    assert _outcome(audit) == "failed"
+    assert (TAG in host.refs) is made  # whether it exists is unknown to the call, not to the host
+
+    host.faults.clear()
+    later = _CapturingAudit()
+    assert _tagger(host, later).create_tag(TAG, COMMIT, MESSAGE) == Tag(TAG, COMMIT, MESSAGE)
+    assert _outcome(later) == ("present" if made else "created")
+
+
+def test_a_tag_object_that_fails_is_failed_and_no_ref_is_made() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "tags", status=500)
+
+    with pytest.raises(GitHubError, match="500"):
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert host.refs == {}
+    assert [(m, p) for m, p, _ in host.writes()] == [("POST", "/git/tags")]
+    assert _actions(audit) == ["github.create_tag"]
+    assert _outcome(audit) == "failed"
+
+
+TAG_OBJECT_DEFECTS: dict[str, Callable[[Any], Any]] = {
+    "sha-not-an-object-name": lambda body: {**body, "sha": "short"},
+    "sha-a-number": lambda body: {**body, "sha": 7},
+    "another-name": lambda body: {**body, "tag": "v9.9.9-rc"},
+    "another-commit": lambda body: {**body, "object": {"type": "commit", "sha": OTHER_COMMIT}},
+    "a-tag-not-a-commit": lambda body: {**body, "object": {"type": "tag", "sha": COMMIT}},
+    "a-message-with-a-newline-more": lambda body: {**body, "message": body["message"] + "\n"},
+    "a-message-not-a-string": lambda body: {**body, "message": 5},
+    "no-message": lambda body: {k: v for k, v in body.items() if k != "message"},
+    "no-object": lambda body: {k: v for k, v in body.items() if k != "object"},
+}
+
+
+@pytest.mark.parametrize("defect", list(TAG_OBJECT_DEFECTS.values()), ids=list(TAG_OBJECT_DEFECTS))
+def test_a_tag_object_answer_that_does_not_match_what_was_sent_is_failed_and_no_ref_is_made(
+    defect: Callable[[Any], Any],
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "tags", change=defect)
+
+    with pytest.raises(GitHubError, match="unexpected response") as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert not isinstance(info.value, TagExistsError)
+    assert host.refs == {}
+    assert [(m, p) for m, p, _ in host.writes()] == [("POST", "/git/tags")]
+    assert _actions(audit) == ["github.create_tag"]  # no object is recorded that was not checked
+    assert _outcome(audit) == "failed"
+
+
+TAG_REF_DEFECTS: dict[str, Callable[[Any], Any]] = {
+    "another-ref": lambda body: {**body, "ref": "refs/tags/v9.9.9-rc"},
+    "a-branch": lambda body: {**body, "ref": f"refs/heads/{TAG}"},
+    "no-ref": lambda body: {k: v for k, v in body.items() if k != "ref"},
+    "a-commit-object": lambda body: {**body, "object": {**body["object"], "type": "commit"}},
+    "another-object": lambda body: {**body, "object": {**body["object"], "sha": OTHER_COMMIT}},
+    "object-not-an-object": lambda body: {**body, "object": "tag"},
+    "no-object": lambda body: {k: v for k, v in body.items() if k != "object"},
+}
+
+
+@pytest.mark.parametrize("defect", list(TAG_REF_DEFECTS.values()), ids=list(TAG_REF_DEFECTS))
+def test_a_ref_answer_that_does_not_match_is_present_when_the_ref_was_made(
+    defect: Callable[[Any], Any],
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", change=defect)
+
+    tag = _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert tag == Tag(TAG, COMMIT, MESSAGE)
+    assert len(host.writes()) == 2
+    assert _outcome(audit) == "present"
+
+
+@pytest.mark.parametrize("defect", list(TAG_REF_DEFECTS.values()), ids=list(TAG_REF_DEFECTS))
+def test_a_ref_answer_that_does_not_match_is_failed_with_the_check_s_error_when_none_was_made(
+    defect: Callable[[Any], Any],
+) -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("POST", "refs", change=defect, effective=False)
+
+    with pytest.raises(GitHubError, match="unexpected response") as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert str(info.value).startswith(f"POST /repos/{REPO}/git/refs failed: unexpected response")
+    assert host.refs == {}
+    assert _outcome(audit) == "failed"
+
+
+def test_a_first_read_that_fails_writes_nothing() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.fail("GET", "matching-refs", status=500)
+
+    with pytest.raises(GitHubError, match="500"):
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert host.writes() == []
+    assert _actions(audit) == ["github.create_tag"]
+    assert _outcome(audit) == "failed"
+
+
+def test_a_tag_of_a_tag_the_reader_refuses_is_failed_and_nothing_is_written() -> None:
+    host, audit = GitHost(), _CapturingAudit()
+    host.add_tag(TAG, COMMIT, MESSAGE, kind="tag")
+
+    with pytest.raises(GitHubError, match="unexpected response") as info:
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert not isinstance(info.value, TagExistsError)
+    assert host.writes() == []
+    assert _outcome(audit) == "failed"
+
+
+def test_a_tag_that_is_listed_and_then_gone_is_failed_not_created() -> None:
+    """The ref was listed and its read is a 404: no 404 is read as "absent"."""
+    host, audit = GitHost(), _CapturingAudit()
+    host.add_tag(TAG, COMMIT, MESSAGE)
+    host.fail("GET", "ref", status=404)
+
+    with pytest.raises(GitHubError, match="404"):
+        _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
+
+    assert host.writes() == []
+    assert _outcome(audit) == "failed"

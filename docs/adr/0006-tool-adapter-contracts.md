@@ -23,6 +23,7 @@ step's, not built (correction)
 (ADR-015)
 **Amended:** 2026-11-27 — the registry adapter reads a digest and its bundles on GHCR (ADR-018)
 **Amended:** 2026-11-28 — a path begins with "/", so it cannot name another host (ADR-017)
+**Amended:** 2026-11-28 — the GitHub writer creates a version tag, check-then-act (L10, L22)
 
 ---
 
@@ -81,9 +82,65 @@ not an adapter call (ADR-022 section 10). The adapters below are amended accordi
 
 #### GitHub Adapter
 
-Operations: `createPullRequest()`, `updatePullRequest()`, `mergePullRequest()`, `closePullRequest()`, `createIssue()`, `commentOnIssue()`, `getPullRequestStatus()`, `getChangedFiles()`, `fetchFileContent()`, `commitGeneratedContent()`
+Operations: the reader's four, `repository_id`, `branch_head`, `tag_names` and `tag`, and the
+writer's six, `create_branch`, `commit_file`, `create_pull_request`, `get_pull_request_status`,
+`find_open_pull_request` and `create_tag`.
 
-Use cases: promotion PR generation, manifest updates, release metadata commits.
+`create_tag(name, commit, message)` writes exactly the name, the commit and the message it is
+given: the order of tags (L10), the version, the message and the command's journal are
+registration's. A tag is two writes, a tag object (`POST git/tags`, with the name, the message,
+the commit and `type: commit`, and no `tagger`, which GitHub sets to the App) and then its ref
+(`POST git/refs`, `refs/tags/<name>` at the object's sha), so the operation is check-then-act, and
+every call that passes its caller's checks ends in exactly one outcome. The caller's checks are a
+`ValueError` before any request: a name that is not a version tag, a commit that is not a git
+object name, a message that is not a non-empty string. The call reads first, through the reader
+the writer builds from its own repository, token, timeout and transport: `tag_names` under the
+name's tag prefix and an exact match of the name, so that no 404 is read as "absent", and `tag` for
+one that exists.
+
+- `present`: the tag exists with the same commit and the same message, compared byte for byte (a
+  lightweight tag has no message, so it differs). Nothing is written, and the `Tag` read is returned.
+- `refused`: it exists with another commit or message. `TagExistsError`, a `GitHubError` whose
+  text holds no value and says a tag never moves (L10). Nothing is written.
+- `created`: it does not exist. The object is written and its answer checked field by field, its
+  `sha` a git object name, its `tag` the name, its `object` a commit named `commit`, its
+  `message` the one sent; then `github.create_tag_object` is audited; then the ref is written and
+  its answer checked, its `ref` the one sent and its `object` a tag named the object's sha.
+- `failed`: a `GitHubError`. A failure of the first read writes nothing, and so does an existing
+  ref the reader refuses (a tag of a tag, a ref to another kind of object). A failure of the
+  object's write, or of its answer's check, leaves the error and perhaps an object with no ref.
+
+After any failure of the ref's write (an error status, a timeout, a broken connection, or an answer
+that fails its check, in which case the ref most likely exists), the ref may or may not exist, so
+the tag is read again as above: present and the same is `present`, present and another is
+`refused`, absent is `failed` with the error of the write as it was. A 422 is either "Reference
+already exists" or a ruleset's refusal, which is not measured, and the read again tells the two
+apart. When the read again fails too, the call is `failed` with the error of the write, and whether
+the ref exists is unknown until the next call, which reads first and so settles it. The write is
+never retried. A tag object that no ref names is harmless: the rulesets hold refs, an object no ref
+names is unreachable and nothing reads it, and a later call makes another; the read again is what
+keeps a call from leaving a ref that the caller is told is missing.
+
+The audit: every call that passed the caller's checks ends in exactly one event
+`github.create_tag`, with the repository, the name, the commit, `outcome` (one of `created`,
+`present`, `refused`, `failed`) and, when the call made a tag object, its sha.
+`github.create_tag_object`, with the repository, the name, the commit and the object's sha, is
+recorded only after its object exists. No event holds the message. The comparison cannot tell a
+message from the one GitHub stores: a host that changes a message when it stores it (a newline added
+at its end) breaks `create_tag` in one of two ways. It echoes the stored text, and every call ends
+`failed` at the check of the `git/tags` answer, with an object and no ref; or it echoes what was
+sent, and a second call ends in a false `refused`. Not measured: the rehearsal on a sandbox
+repository before the first live tag measures it, with whom GitHub sets as the tagger, the text
+of a 422 from a ruleset, and that the rulesets let the App create a tag and refuse it an update.
+
+What the writer reads of its other answers it reads as the reader reads its own, field by field,
+and an answer that is not the expected one is a `GitHubError`: a pull request's `number` is
+exactly an `int` from 1 to 2**63 - 1, and its `html_url`, `state`, `title`, `head.ref` and
+`base.ref` are strings that are present; the `commit.sha` of a written file is a git object name;
+the answer of a search for a pull request is a JSON list, of which an empty one is "none" and an
+item must be an object.
+
+Use cases: promotion PR generation, manifest updates, release metadata commits, version tags.
 
 *Amended 2026-10-08 (ADR-022, ADR-023):* `mergePullRequest()` is removed (L15). The operations the
 release model needs are narrower and named in ADR-022 and ADR-023: read files and changed paths at a
@@ -362,8 +419,8 @@ first of them.
   repository the token cannot see, so nothing in the core takes a 404 for "there is no such
   file". The core's `missing_ok` and the writer's `get_file_sha`, its one use and a read that
   nothing in `src` called, are removed, and every status of 400 or more is a `GitHubError`.
-  The writer loses that read as it lost the read of a branch's head, and its operations are the
-  five that remain.
+  The writer loses that read as it lost the read of a branch's head, and its operations are
+  those listed under "Operations" above.
 
 #### Git Adapter
 
