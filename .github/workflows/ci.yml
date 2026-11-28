@@ -141,7 +141,7 @@ jobs:
     name: assemble
     needs: image
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,7 +157,7 @@ jobs:
 
       - name: Push each platform image by digest, unchanged
         run: |
-          scripts/gate/crane.sh "$RUNNER_TEMP/bin"
+          scripts/gate/install-tool.sh crane "$RUNNER_TEMP/bin"
           for dir in "$RUNNER_TEMP"/images/image-*; do
             want=$(sed -n 's/^digest=//p' "$dir/record")
             got=$("$RUNNER_TEMP/bin/crane" push "$dir/layout" localhost:5000/gora)

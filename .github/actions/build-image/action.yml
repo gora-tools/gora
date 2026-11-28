@@ -74,11 +74,15 @@ runs:
         buildkit=$(scripts/gate/image.sh buildkit)
         echo "buildkit=$buildkit" >> "$GITHUB_OUTPUT"
 
+    # buildx comes from its gate image (the stage buildx of gate-images.Dockerfile), by digest:
+    # nothing is downloaded from a release page.
+    - name: Install Buildx from its gate image
+      shell: bash
+      run: scripts/gate/install-tool.sh buildx
+
     - name: Set up Buildx
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
-        version: v0.37.2
-        cache-binary: false
         # host network: the builder reaches a registry on the runner's loopback.
         driver-opts: |
           image=${{ steps.pins.outputs.buildkit }}
@@ -149,7 +153,7 @@ runs:
         DIGEST: ${{ steps.build.outputs.digest }}
         LAYOUT: ${{ inputs.layout }}
       run: |
-        scripts/gate/crane.sh "$RUNNER_TEMP/bin"
+        scripts/gate/install-tool.sh crane "$RUNNER_TEMP/bin"
         "$RUNNER_TEMP/bin/crane" pull --format=oci "$IMAGE@$DIGEST" "$LAYOUT"
 
     # The pinned scanner (the stage scanner of gate-images.Dockerfile), offline and from the
