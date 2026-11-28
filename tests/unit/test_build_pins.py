@@ -2390,94 +2390,189 @@ def test_a_tool_at_latest_or_a_range_is_found(document: dict[Any, Any], found: s
     assert unpinned_tools(document) == [found]
 
 
+# --- buildx and crane come from the gate images, installed before they are used -------------
+
 BUILDX = "docker/setup-buildx-action@"
-BUILDX_INPUTS = ("version", "cache-binary")
+INSTALL_BUILDX = "scripts/gate/install-tool.sh buildx"
+INSTALL_CRANE = 'scripts/gate/install-tool.sh crane "$RUNNER_TEMP/bin"'
+CRANE_BY_PATH = '"$RUNNER_TEMP/bin/crane"'
+TOOL_FILES = {
+    "buildx": [
+        ".github/actions/assemble-index/action.yml",
+        ".github/actions/build-image/action.yml",
+        ".github/workflows/own-image.yml",
+    ],
+    "crane": [
+        ".github/actions/build-image/action.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/own-image.yml",
+    ],
+}
 
 
-def buildx_settings(text: str) -> list[tuple[str, ...]]:
-    """What each setup-buildx step of a workflow or an action must share with the others: the
-    action's pin with its version comment, and the inputs ``version`` and ``cache-binary``.
-    The driver and its options differ with what a job builds, and are not compared."""
-    pins = [
-        (match["ref"], match["comment"] or "")
-        for line in text.splitlines()
-        if (match := USES.match(line)) and match["ref"].startswith(BUILDX)
-    ]
-    steps = [s for s in _steps(yaml.safe_load(text)) if str(s.get("uses", "")).startswith(BUILDX)]
-    inputs = [tuple(str((s.get("with") or {}).get(key)) for key in BUILDX_INPUTS) for s in steps]
-    return [(*pin, *given) for pin, given in zip(pins, inputs, strict=True)]
+def _step_lists(document: dict[Any, Any]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The steps of each job of a workflow, or of a composite action, as (job, steps)."""
+    if "runs" in document:
+        return [("(composite)", list(document["runs"].get("steps", [])))]
+    return [(name, list(job.get("steps", []))) for name, job in document.get("jobs", {}).items()]
 
 
-def buildx_problems(texts: dict[str, str]) -> list[str]:
-    """The setup-buildx steps of every file are one declaration written more than once (the
-    image workflow and the two actions the build and CI share): it is the same everywhere."""
-    found = {row for text in texts.values() for row in buildx_settings(text)}
-    return [f"setup-buildx is set {len(found)} ways: {sorted(found)}"] if len(found) > 1 else []
+def _run_lines(steps: list[dict[str, Any]]) -> set[str]:
+    return {line.strip() for step in steps for line in str(step.get("run", "")).splitlines()}
 
 
-def _buildx_texts() -> dict[str, str]:
+def tool_problems(document: dict[Any, Any]) -> list[str]:
+    """buildx and crane come from their gate images, and nothing downloads them. A setup-buildx
+    step has no ``version`` input (it would download that release) and an earlier step of its
+    job, or of its action, runs ``install-tool.sh buildx``. A step that runs
+    ``"$RUNNER_TEMP/bin/crane"`` is preceded, in its own ``run`` or in an earlier step of its
+    job, by ``install-tool.sh crane "$RUNNER_TEMP/bin"``."""
+    bad = []
+    for job, steps in _step_lists(document):
+        for index, step in enumerate(steps):
+            name = str(step.get("name") or step.get("id") or step.get("uses") or "(step)")
+            earlier = _run_lines(steps[:index])
+            if str(step.get("uses", "")).startswith(BUILDX):
+                if "version" in (step.get("with") or {}):
+                    bad.append(f"{job}: {name}: setup-buildx has a version input")
+                if INSTALL_BUILDX not in earlier:
+                    bad.append(f"{job}: {name}: no earlier step runs {INSTALL_BUILDX}")
+            run = str(step.get("run", ""))
+            if CRANE_BY_PATH in run:
+                before = {line.strip() for line in run.split(CRANE_BY_PATH)[0].splitlines()}
+                if INSTALL_CRANE not in earlier | before:
+                    bad.append(f"{job}: {name}: crane runs before {INSTALL_CRANE}")
+    return bad
+
+
+def _tool_texts() -> dict[str, str]:
     return {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in WORKFLOWS + ACTIONS
     }
 
 
-def test_buildx_is_set_up_the_same_way_in_every_file() -> None:
-    """One action pin, one buildx version, no binary cache: written in own-image.yml, in
-    assemble-index and in build-image, and equal."""
-    assert buildx_problems(_buildx_texts()) == []
+def test_every_buildx_and_crane_is_installed_from_its_gate_image_first() -> None:
+    texts = _tool_texts()
+    assert {path: tool_problems(yaml.safe_load(text)) for path, text in texts.items()} == {
+        path: [] for path in texts
+    }
 
 
-def test_the_buildx_steps_are_found_at_all() -> None:
-    held = {path: buildx_settings(text) for path, text in _buildx_texts().items()}
-    assert sorted(path for path, rows in held.items() if rows) == [
-        ".github/actions/assemble-index/action.yml",
-        ".github/actions/build-image/action.yml",
-        ".github/workflows/own-image.yml",
-    ]
-    assert all(len(rows) == 1 for rows in held.values() if rows)
+def test_the_buildx_and_crane_steps_are_found_at_all() -> None:
+    texts = _tool_texts()
+    found: dict[str, list[str]] = {"buildx": [], "crane": []}
+    for path, text in texts.items():
+        for _, steps in _step_lists(yaml.safe_load(text)):
+            if any(str(s.get("uses", "")).startswith(BUILDX) for s in steps):
+                found["buildx"].append(path)
+            if any(CRANE_BY_PATH in str(s.get("run", "")) for s in steps):
+                found["crane"].append(path)
+    assert {tool: sorted(set(paths)) for tool, paths in found.items()} == TOOL_FILES
+    # own-image.yml sets buildx up once, in its build job; crane runs in its build and publish.
+    assert found["buildx"].count(".github/workflows/own-image.yml") == 1
 
 
-BUILDX_FOUND = {
-    "version": "'v0.0.1', 'False')",
-    "pin": f"@{'0' * 40}'",
-    "pin-comment": "', 'v0.0.1', 'v",
-    "cache-binary": "'True')",
-    "no-version": "'None', 'False')",
-}
+def _with_version_back(text: str) -> str:
+    """The input the old form set, on the setup-buildx step: ``version: v0.37.2``."""
+    return re.sub(
+        rf"^( *)(- name: Set up Buildx\n *uses: {re.escape(BUILDX)}\S+.*\n( *)with:\n)",
+        r"\g<1>\g<2>\g<3>  version: v0.37.2\n",
+        text,
+        count=1,
+        flags=re.M,
+    )
 
 
-@pytest.mark.parametrize("defect", ["version", "pin", "pin-comment", "cache-binary", "no-version"])
+def _without_the_buildx_install(text: str) -> str:
+    return re.sub(
+        rf"^( *)- name: Install Buildx from its gate image\n\1  shell: bash\n"
+        rf"\1  run: {re.escape(INSTALL_BUILDX)}\n\n",
+        "",
+        text,
+        count=1,
+        flags=re.M,
+    )
+
+
+def _without_the_crane_install(text: str) -> str:
+    return re.sub(rf"^ *{re.escape(INSTALL_CRANE)}\n", "", text, count=1, flags=re.M)
+
+
+@pytest.mark.parametrize("path", TOOL_FILES["buildx"])
 @pytest.mark.parametrize(
-    "path",
+    ("defect", "found"),
     [
-        ".github/actions/assemble-index/action.yml",
-        ".github/actions/build-image/action.yml",
-        ".github/workflows/own-image.yml",
+        (_with_version_back, "setup-buildx has a version input"),
+        (_without_the_buildx_install, f"no earlier step runs {INSTALL_BUILDX}"),
+    ],
+    ids=["version", "no-install"],
+)
+def test_a_buildx_step_that_downloads_or_has_no_install_is_found(
+    path: str, defect: Any, found: str
+) -> None:
+    """Each defect is made on the real file's text, in one file."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    broken = defect(text)
+    assert broken != text
+    (problem,) = tool_problems(yaml.safe_load(broken))
+    assert problem.endswith(found)
+
+
+@pytest.mark.parametrize("path", TOOL_FILES["crane"])
+def test_a_crane_run_with_no_install_before_it_is_found(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    broken = _without_the_crane_install(text)
+    assert broken != text
+    (problem,) = tool_problems(yaml.safe_load(broken))
+    assert problem.endswith(f"crane runs before {INSTALL_CRANE}")
+
+
+_BUILDX_STEP = {"uses": f"{BUILDX}0123"}
+_INSTALL_B = {"run": INSTALL_BUILDX}
+_INSTALL_C = {"run": INSTALL_CRANE}
+_PUSH = {"name": "push", "run": f"{CRANE_BY_PATH} push a b"}
+
+
+@pytest.mark.parametrize(
+    ("steps", "found"),
+    [
+        ([_BUILDX_STEP, _INSTALL_B], 1),
+        ([_BUILDX_STEP], 1),
+        ([{**_BUILDX_STEP, "with": {"version": "v1"}}], 2),
+        ([_PUSH, _INSTALL_C], 1),
+        ([{"run": f"{CRANE_BY_PATH} push\n{INSTALL_CRANE}"}], 1),
+        ([{"run": "scripts/gate/install-tool.sh crane /tmp"}, _PUSH], 1),
+    ],
+    ids=[
+        "buildx-install-after",
+        "buildx-no-install",
+        "buildx-version-and-no-install",
+        "crane-install-after",
+        "crane-install-after-in-one-run",
+        "crane-installed-elsewhere",
     ],
 )
-def test_a_buildx_step_that_differs_from_the_others_is_found(path: str, defect: str) -> None:
-    """Each defect is made in one file, around the values it holds, so moving the pin or the
-    version in every file at once changes no defect."""
-    texts = _buildx_texts()
-    ((ref, comment, version, _),) = buildx_settings(texts[path])
-    if defect == "version":
-        broken = re.sub(
-            rf"^(\s+version: ){re.escape(version)}$", r"\g<1>v0.0.1", texts[path], flags=re.M
-        )
-    elif defect == "pin":
-        broken = texts[path].replace(ref.split("@")[1], "0" * 40)
-    elif defect == "pin-comment":
-        broken = texts[path].replace(f"# {comment}", "# v0.0.1")
-    elif defect == "cache-binary":
-        broken = texts[path].replace("cache-binary: false", "cache-binary: true")
-    else:
-        broken = re.sub(rf"^\s+version: {re.escape(version)}\n", "", texts[path], flags=re.M)
-    assert broken != texts[path]
-    (problem,) = buildx_problems({**texts, path: broken})
-    assert problem.startswith("setup-buildx is set 2 ways: ")
-    # The way the defect sets it is one of the two.
-    assert BUILDX_FOUND[defect] in problem
+def test_an_install_that_comes_too_late_or_to_another_place_is_found(
+    steps: list[dict[str, Any]], found: int
+) -> None:
+    assert len(tool_problems({"jobs": {"a": {"steps": steps}}})) == found
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [_INSTALL_B, _BUILDX_STEP],
+        [{"run": f"x\n{INSTALL_BUILDX}"}, {"uses": "other/action@1"}, _BUILDX_STEP],
+        [_INSTALL_C, _PUSH],
+        [{"run": f"{INSTALL_CRANE}\n{CRANE_BY_PATH} push a b"}],
+        [{"run": "make verify"}],
+    ],
+    ids=["buildx", "buildx-in-a-run-of-lines", "crane", "crane-same-run", "neither"],
+)
+def test_an_install_before_the_use_passes(steps: list[dict[str, Any]]) -> None:
+    assert tool_problems({"jobs": {"a": {"steps": steps}}}) == []
+    assert tool_problems({"runs": {"steps": steps}}) == []
 
 
 # --- a pipe fails on its first command -----------------------------------------------------
@@ -2629,12 +2724,6 @@ def test_the_versions_step_of_ci_is_the_one_the_tests_model() -> None:
         (step,) = [s for s in jobs[name]["steps"] if s.get("id") == "versions"]
         assert {key: step.get(key) for key in _SOURCE} == _SOURCE
     assert unguarded_pipes({"jobs": _job(_SOURCE)}) == []
-
-
-def test_crane_is_pinned_by_version_and_checksum() -> None:
-    script = (ROOT / "scripts" / "gate" / "crane.sh").read_text(encoding="utf-8")
-    assert re.search(r"^VERSION=v\d+\.\d+\.\d+$", script, re.MULTILINE)
-    assert len(re.findall(r"sum=[0-9a-f]{64} ;;", script)) >= 2  # both runner platforms
 
 
 # --- GORA's own images: a person runs a caller from main, and the reusable workflow pushes by
