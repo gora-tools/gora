@@ -279,9 +279,9 @@ what it manages. "Release when it's ready."
    GORA's own `main` too, and the git processes it starts are counted, so that a walk that
    reads a commit at a time is red. `tests/integration/test_changes.py` runs `gora changes` on
    repositories built with plumbing and on that bundle, with a fake `CodeHost` and the real
-   clone, and holds each threat of the command (the project, the source, the commit, the
-   clone, the release tree, the newest rc tag, the first and the later candidate, the body, the
-   token, the journal). These six modules also run on the release image's own git, in the
+   clone, and holds each threat of the command (the project, the source, the commit, the head,
+   the clone, the release tree, the newest rc tag, the first and the later candidate, the body,
+   the token, the journal). These six modules also run on the release image's own git, in the
    Dockerfile's stage `test` (ADR-021 section 4); `tests/unit/test_build_pins.py` holds that
    stage's list equal to the modules that run git, and so none of them reads `contracts/`, which
    that stage does not copy.

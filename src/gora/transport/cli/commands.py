@@ -229,7 +229,18 @@ def changes_command(
         str | None,
         typer.Argument(
             metavar="COMMIT",
-            help="A full object name of a commit of main. Default: the head of main.",
+            help="A full object name of a commit of main. Default: the head.",
+        ),
+    ] = None,
+    head: Annotated[
+        str | None,
+        typer.Option(
+            metavar="HEAD",
+            help=(
+                "The head of main to judge at: a full object name the caller has from the code "
+                "host (in CI, the pushed commit). Default: the head of main as the code host "
+                "gives it."
+            ),
         ),
     ] = None,
     source: Annotated[
@@ -266,6 +277,8 @@ def changes_command(
     project = given if given is not None else settings.project
     if commit is not None and SOURCE_COMMIT.problem(commit) is not None:
         raise _ShownUsageError(f"COMMIT {SOURCE_COMMIT.rule}", ctx)
+    if head is not None and SOURCE_COMMIT.problem(head) is not None:
+        raise _ShownUsageError(f"--head {SOURCE_COMMIT.rule}", ctx)
     if source is not None:
         try:
             check_repository(source)
@@ -281,6 +294,7 @@ def changes_command(
             project=project,
             source=project if source is None else source,
             commit=commit,
+            head=head,
             host=host,
             root=os.getcwd(),
             git=settings.git,

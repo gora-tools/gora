@@ -476,7 +476,7 @@ named unless the project has only one.
 | `gora status [STAGE] [--artifact PATTERN]` | what each stage holds and its L24 state; `--artifact` filters by a glob on the name, a view and not a group | `GET stages[/{s}]` |
 | `gora history STAGE` | the manifest commits that changed the stage; for `prod`, its platform states | `GET stages/{s}/states` |
 | `gora digest STAGE [ARTIFACT]` | the digest a stage holds, for deploy-on-merge | `GET stages/{s}/artifacts/{a}` |
-| `gora changes [--source REPOSITORY] [COMMIT]` | which artifacts' inputs changed at a commit, for the pipeline that builds them | `GET changes` |
+| `gora changes [--source REPOSITORY] [--head HEAD] [COMMIT]` | which artifacts' inputs changed at a commit, for the pipeline that builds them | `GET changes` |
 | `gora register ARTIFACT --digest D` | CI hands over a build: verify, version, rc tag | `POST artifacts/{a}/candidates` |
 | `gora promote STAGE [ARTIFACT] [--version VERSION]` | ask for a promotion: the next one the loop would open, or, with `--version`, a skip forward to that eligible version; it also lifts the hold after a rollback | `POST stages/{s}/promotions` |
 | `gora reject ARTIFACT VERSION --reason R` | record a rejection | `POST artifacts/{a}/versions/{v}:reject` |
@@ -541,8 +541,9 @@ built yet, and how the gap is held until it is:
   matcher, with the removal of the release paths from every input set (section 9), exist in
   `gora.domain.release_repository` and `contracts/schemas/v1alpha1/`, and the rules between the
   policy, the declarations, the state files and the rejections of one commit exist in the same
-  package. `gora changes` loads the files of the head of `main` as one tree with them, and refuses
-  a tree that does not hold; no other command uses them. The code-owner file's rules, and the
+  package. `gora changes` loads the files of the head it judges at (`--head`, else the host's
+  head of `main`; ADR-026 section 9) as one tree with them, and refuses a tree that does not
+  hold; no other command uses them. The code-owner file's rules, and the
   rules of policy that compare two commits or need history or the host, are not built.
 - The computation of a candidate's version from the previous candidate's and the messages of
   the commits since it (ADR-024 section 1) exists in `gora.domain.release.versions`, and which
@@ -639,9 +640,13 @@ built yet, and how the gap is held until it is:
   adapter reads a full local clone only (ADR-006). The job that runs it is built: the job
   `changes` of `.github/workflows/candidate.yml` runs on every push to `main`, in the environment
   `gora`, makes the App's installation token narrowed to read (ADR-022 section 14) and asks
-  `gora changes --output json` at the pushed commit; the job `build` of that workflow then calls
-  `build.yml` for the artifact the answer names, on a push, with no App token, no environment
-  and no secret of its own. A live run of `gora changes` is in CI only, as the App, and the first one is on `main`
+  `gora changes --output json`
+  with the pushed commit as the head (`--head`): the history and the declarations are those of
+  the pushed commit, a merge after the checkout changes nothing, and the tags are read live. The
+  L1 check of `gora changes` refuses nothing there, so L1 is held by the job `guard` and, at
+  registration, by the builder's certificate (ADR-026 section 9). The job `build` of that
+  workflow then calls `build.yml` for the artifact the answer names, on a push, with no App
+  token, no environment and no secret of its own. A live run of `gora changes` is in CI only, as the App, and the first one is on `main`
   after the merge that adds the job; until it has run, the proof of `gora changes` is the
   hermetic suite, answers recorded from the real host and the end-to-end test on GORA's own
   history with a fake host, and a test of the workflow's file (`tests/unit/test_candidate.py`).

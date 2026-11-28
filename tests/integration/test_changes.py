@@ -34,6 +34,7 @@ from gora.adapters.github._http import NOT_BEARER, NOT_INSTALLATION
 from gora.api.schemas import schema
 from gora.config.settings import Settings, get_settings
 from gora.domain.release.candidates import Candidate, Commit, RefusedError
+from gora.domain.release.identifiers import SOURCE_COMMIT
 from gora.domain.release.tags import NO_TRAILER, Tag, rc_tag_message
 from gora.domain.release.versions import Version
 from gora.services import changes as service
@@ -442,6 +443,7 @@ def test_the_service_refuses_a_source_that_is_not_the_project_first(tmp_path: Pa
             project=PROJECT,
             source="github.com/acme/other",
             commit=None,
+            head=None,
             host=host,
             root=tmp_path / "not-a-clone",
             git=GIT,
@@ -485,7 +487,7 @@ def test_the_project_is_checked_before_the_commit(gora: Gora, elsewhere: Path) -
 
 # --- 4. a commit that is not on the first-parent chain of main ---------------------------------
 
-L1 = "L1: the commit is not a first-parent commit of main"
+L1 = "L1: the commit is not a first-parent commit of the head"
 
 
 def test_a_commit_off_the_first_parent_chain_of_the_head_is_refused_by_l1(
@@ -623,12 +625,95 @@ def test_a_newest_rc_tag_that_cannot_be_used_is_refused_and_no_older_tag_takes_i
     reason = {
         "lightweight": service.LIGHTWEIGHT,
         "no-record": NO_TRAILER,
-        "off-main": service.NOT_ON_MAIN,
+        "off-main": service.TAG_OFF_HEAD,
     }[case]
 
     run = gora(host=FakeHost(c[7], [_older(history), newest]), cwd=history.root)
 
     assert (run.code, run.out, run.err.splitlines()) == (1, "", [f"api: {reason}"])
+
+
+# --- the head the caller gives ---------------------------------------------------------------
+
+
+def test_a_head_given_is_the_head_judged_at_and_the_host_is_not_asked_for_it(
+    gora: Gora, history: History
+) -> None:
+    """The race of the pushed commit: the host's head, merged after the checkout, is a name the
+    clone lacks, and the answer is the one at the head given."""
+    host = FakeHost("f" * 40)
+
+    run = gora("--head", history.c[7], host=host, cwd=history.root)
+
+    assert (run.code, run.lines, run.err) == (0, ["api 0.1.0-rc"], "")
+    assert "branch_head main" not in host.calls
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        pytest.param("abc1234", id="abbreviated"),
+        pytest.param("A" * 40, id="upper-case-hex"),
+        pytest.param("a" * 41, id="41-digits"),
+        pytest.param("a" * 63, id="63-digits"),
+        pytest.param("g" * 40, id="not-hex"),
+        pytest.param("main", id="a-branch"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_a_head_that_is_not_a_full_object_name_is_a_usage_error(
+    gora: Gora, elsewhere: Path, head: str
+) -> None:
+    host = FakeHost("0" * 40)
+
+    run = gora("--head", head, host=host, cwd=elsewhere)
+
+    assert run.code == 2
+    assert f"--head {SOURCE_COMMIT.rule}" in run.err
+    if head:
+        assert head not in run.err
+    assert run.out == ""
+    assert gora.asked == [] and host.calls == []  # no request, no clone: the grammar comes first
+
+
+def test_a_head_the_clone_lacks_is_refused_with_the_adapter_s_message_whoever_gave_it(
+    gora: Gora, history: History
+) -> None:
+    host = FakeHost(history.c[7])
+
+    run = gora("--head", "f" * 40, host=host, cwd=history.root)
+
+    assert (run.code, run.err.splitlines(), run.out) == (
+        1,
+        [f"{'f' * 40} {git_adapter.MISSING}"],
+        "",
+    )
+    assert "branch_head main" not in host.calls
+
+
+def test_the_commit_is_checked_against_the_head_given(gora: Gora, history: History) -> None:
+    c = history.c
+    host = FakeHost(c[7])
+
+    run = gora(c[7], "--head", c[5], host=host, cwd=history.root)
+
+    assert (run.code, run.err.splitlines(), run.out) == (1, [L1], "")
+    # Calibration: a commit of the chain of that head is judged, and the head is the default.
+    assert gora(c[3], "--head", c[5], host=host, cwd=history.root).code == 0
+    assert gora("--head", c[5], host=host, cwd=history.root).lines == ["api 0.1.0-rc"]
+
+
+def test_a_newest_rc_tag_after_the_head_given_is_refused_and_no_older_tag_takes_its_place(
+    gora: Gora, history: History
+) -> None:
+    """A rerun of an old run, with a candidate registered since: the newest rc tag is on a commit
+    after the head, which is what the refusal says."""
+    c = history.c
+    tags = [_older(history), annotated("v0.2.0-rc", c[7], "0.2.0-rc")]
+
+    run = gora("--head", c[5], host=FakeHost(c[7], tags), cwd=history.root)
+
+    assert (run.code, run.out, run.err.splitlines()) == (1, "", [f"api: {service.TAG_OFF_HEAD}"])
 
 
 # --- 8. the first candidate -----------------------------------------------------------------
@@ -923,7 +1008,7 @@ def test_gora_s_own_history_lists_gora_at_the_first_candidate_and_nothing_at_its
 
 def test_the_service_gives_the_same_answer_as_the_command(own: Path) -> None:
     found = service.changes(
-        project=OWN, source=OWN, commit=None, host=FakeHost(REAL_HEAD), root=own, git=GIT
+        project=OWN, source=OWN, commit=None, head=None, host=FakeHost(REAL_HEAD), root=own, git=GIT
     )
     assert found.commit == REAL_HEAD
     assert [(a.name, a.version, a.registered) for a in found.artifacts] == [
@@ -939,11 +1024,23 @@ def test_the_service_gives_the_same_answer_as_the_command(own: Path) -> None:
     ).stdout.strip()
     with pytest.raises(RefusedError, match=f"^{re.escape(L1)}$"):
         service.changes(
-            project=OWN, source=OWN, commit=REAL_HEAD, host=FakeHost(before), root=own, git=GIT
+            project=OWN,
+            source=OWN,
+            commit=REAL_HEAD,
+            head=None,
+            host=FakeHost(before),
+            root=own,
+            git=GIT,
         )
     with pytest.raises(GitError):
         service.changes(
-            project=OWN, source=OWN, commit=None, host=FakeHost("2" * 40), root=own, git=GIT
+            project=OWN,
+            source=OWN,
+            commit=None,
+            head=None,
+            host=FakeHost("2" * 40),
+            root=own,
+            git=GIT,
         )
 
 

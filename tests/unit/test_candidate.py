@@ -43,6 +43,8 @@ EXPECTED_INPUTS = {
 }
 PROJECT = "github.com/gora-tools/gora"
 COMMIT = "${{ github.sha }}"
+# How the step that asks gives the pushed commit as the head.
+ASK_HEAD = '--head "$COMMIT"'
 # The refs the guard is run with: only the first passes.
 MAIN = "refs/heads/main"
 OTHER_REFS = [
@@ -413,6 +415,20 @@ def ask_env_problems(document: Document) -> list[str]:
     ]
 
 
+def ask_head_problems(document: Document) -> list[str]:
+    """The step that runs `gora changes` gives it the pushed commit as the head, `--head "$COMMIT"`
+    (with `ask-env`, which holds COMMIT as `github.sha`, the head's source is the pushed commit):
+    not the head of main the host gives when the step runs, which a merge after the checkout makes
+    a commit the clone lacks."""
+    steps = _steps(document, "changes")
+    asking = _the_one(steps, _runs("gora changes"))
+    if asking is None:
+        return ["ask-head: no one step runs gora changes"]
+    if ASK_HEAD not in str(steps[asking].get("run", "")):
+        return [f"ask-head: the step does not run gora changes with {ASK_HEAD}"]
+    return []
+
+
 def script_problems(document: Document) -> list[str]:
     """No expression in a script (every value reaches it through env), no trace, and no
     echo of the token."""
@@ -453,6 +469,7 @@ CHECKS = (
     order_problems,
     clone_problems,
     ask_env_problems,
+    ask_head_problems,
     script_problems,
     builds_problems,
 )
@@ -543,7 +560,7 @@ def _step_in_changes(word: str) -> Callable[[str], str]:
     )
 
 
-ASK_SCRIPT = '          body=$(uv run --no-sync gora changes --output json "$COMMIT")\n'
+ASK_SCRIPT = '          body=$(uv run --no-sync gora changes --output json --head "$COMMIT")\n'
 JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n    outputs:\n"
 
 
@@ -808,6 +825,12 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         _replace(f"COMMIT: {COMMIT}", "COMMIT: ${{ github.event.after }}"),
         ["ask-env"],
     ),
+    # the head
+    (
+        "the-pushed-commit-is-the-argument-and-not-the-head",
+        _replace(ASK_SCRIPT, ASK_SCRIPT.replace("--head ", "")),
+        ["ask-head"],
+    ),
     # the guard
     ("guard-not-needed", _replace("    needs: guard\n", ""), ["guard"]),
     ("guard-checks-out", _a_checkout_in_the_guard, ["guard"]),
@@ -820,7 +843,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     (
         "expression-in-a-script",
         _replace(ASK_SCRIPT, ASK_SCRIPT.replace('"$COMMIT"', '"${{ github.sha }}"')),
-        ["script"],
+        ["script", "ask-head"],
     ),
     (
         "trace",
@@ -884,6 +907,7 @@ def test_the_defects_cover_every_check() -> None:
         "order",
         "clone",
         "ask-env",
+        "ask-head",
         "script",
         "builds",
     }
