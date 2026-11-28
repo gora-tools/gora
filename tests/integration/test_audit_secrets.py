@@ -113,11 +113,13 @@ def journal() -> Iterator[Attached]:
 
 
 def run_every_audited_operation(remote: Remote, slack_token: str) -> None:
-    """The GitHub adapter's create_branch, commit_file and create_pull_request, and Slack's post."""
+    """The GitHub adapter's create_branch, commit_file, create_pull_request and create_tag (a
+    tag object and its event), and Slack's post."""
     github = remote.github("o/r", GITHUB_SENTINEL)
     github.create_branch("gora/promote-dev", "basesha")
     github.commit_file("state/dev/gora.yaml", "version: 1\n", "gora/promote-dev", "promote")
     github.create_pull_request("gora/promote-dev", "main", "Promote", "body")
+    github.create_tag("v1.0.0-rc", "1f" * 20, "gora 1.0.0-rc\n")
     remote.slack(slack_token).post_message("C1", NOTIFICATION)
 
 
@@ -140,6 +142,8 @@ def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
         "github.create_branch",
         "github.commit_file",
         "github.create_pull_request",
+        "github.create_tag_object",
+        "github.create_tag",
         "slack.post_message",
     } <= event_types_in_source()
 
@@ -164,7 +168,7 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     assert f"Bearer {GITHUB_SENTINEL}" in sent
     assert f"Bearer {sentinels['GORA_SLACK_BOT_TOKEN']}" in sent
     assert journal.journal.path is not None  # a file, not the stream
-    assert len(journal_events(journal.journal.path)) == 4
+    assert len(journal_events(journal.journal.path)) == 6
     assert leaks(every, journal.journal.path.read_bytes()) == []
     assert journal.journal.unrecorded == []
 
@@ -179,7 +183,7 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
         missed = list(failing.journal.unrecorded)
     finally:
         failing.detach()
-    assert len(missed) == 4
+    assert len(missed) == 6
     assert leaks(every, "\n".join(missed).encode()) == []
 
 

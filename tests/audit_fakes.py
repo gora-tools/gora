@@ -17,6 +17,10 @@ import gora.audit.sink as sink
 from gora.adapters.github import GitHubAdapter
 from gora.adapters.slack import SlackAdapter
 
+# Git object names, as GitHub answers them: the commit of a written file, and a tag object.
+COMMIT_SHA = "c0" * 20
+TAG_OBJECT = "7a" * 20
+
 
 def journal_events(path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text().splitlines()]
@@ -152,10 +156,28 @@ class Remote:
 
     def _github(self, request: httpx2.Request) -> httpx2.Response:
         path, method = request.url.path, request.method
+        body = json.loads(request.content) if request.content else {}
+        if method == "GET" and "/git/matching-refs/tags/" in path:
+            return httpx2.Response(200, json=[])
+        if method == "POST" and path.endswith("/git/tags"):
+            # What a created tag object answers: the name, commit and message it was sent.
+            return httpx2.Response(
+                201,
+                json={
+                    "sha": TAG_OBJECT,
+                    "tag": body["tag"],
+                    "message": body["message"],
+                    "object": {"type": "commit", "sha": body["object"]},
+                },
+            )
+        if method == "POST" and path.endswith("/git/refs") and body["ref"].startswith("refs/tags/"):
+            return httpx2.Response(
+                201, json={"ref": body["ref"], "object": {"type": "tag", "sha": body["sha"]}}
+            )
         if method == "POST" and path.endswith("/git/refs"):
             return httpx2.Response(201, json={})
         if method == "PUT" and "/contents/" in path:
-            return httpx2.Response(200, json={"commit": {"sha": "commitsha"}})
+            return httpx2.Response(200, json={"commit": {"sha": COMMIT_SHA}})
         if method == "POST" and path.endswith("/pulls"):
             return httpx2.Response(
                 201,

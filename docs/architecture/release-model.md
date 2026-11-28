@@ -658,7 +658,12 @@ built yet, and how the gap is held until it is:
   `main` reaches (L22), and rulesets let it alone create version tags and state tags and write
   `gora/*` branches (L10, L17, L22). It has created no tag and no branch yet, and no command of
   GORA writes to the code host: `gora changes` reads it with `GORA_GITHUB_TOKEN`, an installation
-  token; a token of a user account is refused. The organization permission "Members: read" (ADR-022 section 14)
+  token; a token of a user account is refused. The GitHub writer has `create_tag` (ADR-006): it
+  writes exactly the name, commit and message it is given, reads the tag first and never moves
+  one; no command calls it and no live tag has been made. The first is rehearsed on a sandbox
+  repository with the same rulesets before registration makes one, which measures what a test
+  cannot: how GitHub stores a message, whom it sets as the tagger, the text of a ruleset's
+  refusal, and that the rulesets let the App create a tag and refuse it an update. The organization permission "Members: read" (ADR-022 section 14)
   is added with the first check of who may ask or approve. The key moves to a signer when the
   signing adapter exists (next entry); until then it stays that secret.
 - The signer and the signing adapter are decided, not built (ADR-023 section 11, ADR-006, ADR-017):
