@@ -110,6 +110,11 @@ jobs:
 
       # GORA_PROJECT is a literal: ${{ github.repository }} has no host and keeps the host's
       # case (README, "Configuration"). Every value reaches the script through env.
+      #
+      # The head is the pushed commit, not the head of main the host gives when this step runs:
+      # a merge after the checkout is not in the clone, and asking the host for it would refuse
+      # the run. So the history and the declarations are those of the commit pushed, and a
+      # merge after it changes nothing; the tags are read live. The commit defaults to the head.
       - name: Ask which artifacts the commit is a candidate of
         id: ask
         shell: bash
@@ -118,7 +123,7 @@ jobs:
           GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
           COMMIT: ${{ github.sha }}
         run: |
-          body=$(uv run --no-sync gora changes --output json "$COMMIT")
+          body=$(uv run --no-sync gora changes --output json --head "$COMMIT")
           echo "body=$body" >> "$GITHUB_OUTPUT"
           echo "$body"
 

@@ -11,6 +11,7 @@
 **Amended:** 2026-10-11 — release files only; `stable` before the first candidate (correction)
 **Amended:** 2026-10-20 — the head of `gora changes` is the host's (ADR-006)
 **Amended:** 2026-11-15 — `gora changes`: the project and the clone are given, and "after its declaration" is decided
+**Amended:** 2026-11-28 — `gora changes --head`: candidate.yml gives the pushed commit as the head
 
 ---
 
@@ -465,11 +466,15 @@ writtenBy: 0.3.0
   *Amended 2026-10-11 (correction):* "never creates a candidate" means by its own change: a
   commit that changes only release files changes no input, so it is a candidate only when it
   carries a change of inputs whose build was never registered (L8, ADR-022 section 4).
-- **`gora changes [--source REPOSITORY] [COMMIT]`** is a read command: it lists the artifacts
-  declared with that source repository whose inputs at COMMIT differ from those of their newest
-  registered candidate. Defaults: the repository of the current clone and its head;
-  `--output json` gives the list a pipeline builds. API:
-  `GET /v1/projects/{p}/changes?source={repository}&commit={sha}`.
+- **`gora changes [--source REPOSITORY] [--head HEAD] [COMMIT]`** is a read command: it lists the
+  artifacts declared with that source repository whose inputs at COMMIT differ from those of
+  their newest registered candidate. HEAD is the head of `main` it judges at: the commit `--head`
+  gives, a full object name the caller has from the code host, else the head of `main` as the code
+  host gives it; COMMIT defaults to HEAD. `.github/workflows/candidate.yml` gives the pushed
+  commit of the push event, so a run reads the history and the declarations of the commit pushed,
+  whatever is merged after it; the tags and the registered candidates are read from the code host
+  when it runs. `--output json` gives the list a pipeline builds. API:
+  `GET /v1/projects/{p}/changes?source={repository}&commit={sha}`, which takes no head.
 
   *Amended 2026-10-20 (ADR-006, Git adapter):* "its head" is the head of `main` as the code host
   gives it, and the clone supplies the commits' content: a ref is the host's state, never
@@ -503,9 +508,13 @@ writtenBy: 0.3.0
   does not count. That needs a full clone of the release repository and reading it as GORA's App
   (ADR-022 section 14). It is decided, not built, and `gora changes` refuses it by name; "the
   host's merge times" above is replaced.
-- It refuses a commit off the first-parent history of `main` (L1, L5). It reads the declarations
-  at the head of the release repository's `main`; `gora register` checks L8 again before it
-  registers, since a declaration may change between the two.
+- It refuses a commit off the first-parent chain of HEAD (L1, L5), and reads the declarations at
+  HEAD: a candidate is judged by the declarations of the head it is asked at. When HEAD is COMMIT,
+  as `candidate.yml` gives them, that check refuses nothing, and L1 is held elsewhere: the job
+  `guard` of `candidate.yml` lets only `refs/heads/main` ask, and registration refuses a build
+  whose builder's certificate names a source ref other than `refs/heads/main`
+  (`1.3.6.1.4.1.57264.1.14`, L5; decided, registration is not built). `gora register` checks L8
+  again before it registers, since a declaration may change between the two.
 
 ### 10. Strict parsing and canonical writing
 
