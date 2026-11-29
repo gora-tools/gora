@@ -189,8 +189,9 @@ what it manages. "Release when it's ready."
    manifest of `build.yml`'s first live run, `tests/fixtures/provenance/gora.sigstore.json`, held
    by `tests/unit/test_provenance_own_build.py`. It proves that a real statement of GORA's own
    build passes GORA's form and binding at Build L3, against certificate fields written out as
-   literals; it verifies no signature, which the job `verify` did with `cosign` and the Sigstore
-   adapter, not built yet, will do.
+   literals. The job `verify` verified its signature with `cosign`; GORA's Sigstore adapter now
+   verifies it offline and reads those fields from its certificate, in
+   `tests/unit/test_sigstore_adapter.py`.
 6. **No network and no machine config in automated tests — every layer.** External systems
    are behind bounded adapters (ADR-006) and are **mocked** in unit and integration tests
    alike (`httpx2.MockTransport`, fakes, FastAPI `TestClient` + dependency overrides). Fast,

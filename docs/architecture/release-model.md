@@ -555,7 +555,11 @@ built yet, and how the gap is held until it is:
   `workflow/v1`, its binding to the declaration, the host's repository identifier and the
   image's revision, and for a Sigstore identity to the builder's certificate, and the build
   level it gives (ADR-018 sections 2 and 3); the binding of a CI signer's certificate to its
-  role (ADR-027 section 7). No signature is verified, and no command uses them yet.
+  role (ADR-027 section 7). The Sigstore adapter feeds them: `gora.adapters.sigstore` verifies a
+  bundle of the public instance offline, from a trusted root GORA pins, and returns its payload
+  and its certificate's fields (ADR-005, ADR-006). No command uses the rules or the adapter yet:
+  registration will. Decided, not built: a bundle of GitHub's instance (`sigstore: github`) and
+  a signature by a `publicKey`, which the library does not verify (ADR-005).
 - A read-only Git adapter exists in `gora.adapters.git` (ADR-006): a commit with its message
   and changed paths, the first-parent history of a commit after another, each commit the
   same, the paths two commits differ in, a commit's blobs under given paths, and the commit that
@@ -625,11 +629,14 @@ built yet, and how the gap is held until it is:
   `cosign download attestation` returns, and the provenance of the `linux/amd64` manifest is the
   second fixture (`tests/fixtures/provenance/gora.sigstore.json`, held by
   `tests/unit/test_provenance_own_build.py`): GORA's form and binding accept it at Build L3,
-  against certificate fields written out as literals, and GORA verifies no signature. The package
+  against certificate fields written out as literals, and the Sigstore adapter verifies its
+  signature offline and reads those same fields from its certificate
+  (`tests/unit/test_sigstore_adapter.py`). The package
   `ghcr.io/gora-tools/gora` is public, since 2026-11-27, so no credential is needed to read the
   image. GHCR keeps each digest's bundles behind the referrers fallback tag `sha256-<digest>` and
   answers `404` to the OCI 1.1 referrers API (measured anonymously on 2026-11-27); the registry
-  adapter reads them (ADR-006), and verifying them is not built.
+  adapter reads them and the Sigstore adapter verifies them (ADR-006); no command uses either
+  yet: registration will.
 - The CLI has `gora version` and `gora changes`, and the HTTP API only `/healthz`; the other
   commands of section 11 and the stage loop are decided, not built. `gora changes` is built for a
   project whose code and release files share one repository (`S == R`): it reads the clone in the
