@@ -88,3 +88,36 @@ gh repo rename gora-fixtures -R "$R" --yes
 | `gora-tag-refs.http` | `GET /repos/gora-tools/gora/git/matching-refs/tags/v` | six lightweight refs, `v0.2.0-rc.1` to `v0.2.0-rc.6` |
 
 Tagger names, e-mail addresses and node ids in the bodies are the host's, as it answered.
+
+## The rehearsal of the tag writer
+
+`rehearse_tags.py` rehearses `GitHubAdapter.create_tag` (ADR-006) on `gora-tools/gora-sandbox`,
+which holds the same rulesets as `gora`, and records what the host answers. It makes one
+annotated tag in the series `v0.0.<n>-rc` (a sandbox tag is as permanent as a real one), asks for
+the same tag again and for another message, then tries an update and a deletion of the tag's ref,
+which the rulesets must refuse, and reads the tag again. The one repository is a constant of the
+script, and its recorder refuses any request outside it. It is not a `gora` command and is not in
+the release image; it and its workflow are removed at the Milestone 3 exit.
+
+It runs in CI, as GORA's App: a person starts `.github/workflows/rehearsal.yml` from `main`, in the
+environment `gora`, and downloads the artifact `rehearsal-answers`. The token is the App's,
+narrowed to the sandbox and to `contents: write`, and reaches the script as `SANDBOX_TOKEN`.
+Nothing runs it elsewhere.
+
+What it writes, in the directory it is given:
+
+| File | What it holds |
+| --- | --- |
+| `<NN>-<method>-<slug>.http` | one answer, in the format above: the status line, the five headers, a blank line and the body as the host sent it |
+| `exchanges.txt` | one line per request: its number, the method, the path and the status (`-` when there was no answer) |
+| `audit.jsonl` | the audit lines of the three `create_tag` calls, which hold no message |
+| `steps.txt` | one line per step: the step, the expected end, the actual end and the status of an error |
+
+No request header and no request body is kept, and no file is written that holds the token or a
+string in the shape of a GitHub token. The exit code is 0 when every step ended as expected, 1
+when one did not (a successful update or deletion of the ref is a hole in the rulesets), and 2
+when the run could not start or a file would have held a token.
+
+The answers are not fixtures until a person makes them so: the `.http` files a test uses are
+committed in a pull request that says the run they came from, and `replay()` in
+`tests/unit/test_github_reader.py` reads them as it reads the others.

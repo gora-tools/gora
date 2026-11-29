@@ -14,9 +14,10 @@ name: Candidate
 # calls and the builder identity release-policy.yaml names, and the App's key must stay out of
 # its jobs. The token's source is the one thing GORA cannot check, since the core passes any
 # installation token (ADR-006, the note on the reader's token); this file is where it is
-# decided: its job `changes` is the only one that mints the App's token, and
+# decided: its job `changes` is the only job of this file that mints the App's token, and
 # tests/unit/test_candidate.py holds that the token reaches the command from the step that
-# mints it, and from nowhere else.
+# mints it, and from nowhere else. rehearsal.yml mints one too, for a write to
+# gora-tools/gora-sandbox alone, until the Milestone 3 exit.
 #
 # The risk this accepts: the App's private key can create version and state tags and write
 # gora/* branches, and every step of the job `changes` can read it, because the runner holds

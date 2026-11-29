@@ -663,7 +663,10 @@ built yet, and how the gap is held until it is:
   one; no command calls it and no live tag has been made. The first is rehearsed on a sandbox
   repository with the same rulesets before registration makes one, which measures what a test
   cannot: how GitHub stores a message, whom it sets as the tagger, the text of a ruleset's
-  refusal, and that the rulesets let the App create a tag and refuse it an update. The organization permission "Members: read" (ADR-022 section 14)
+  refusal, and that the rulesets let the App create a tag and refuse it an update. The workflow
+  `.github/workflows/rehearsal.yml` is that rehearsal of the first tag: a person starts it from
+  `main`, it makes its tag in `gora-tools/gora-sandbox` and never in `gora`, and it is removed at
+  the Milestone 3 exit (ADR-006). The organization permission "Members: read" (ADR-022 section 14)
   is added with the first check of who may ask or approve. The key moves to a signer when the
   signing adapter exists (next entry); until then it stays that secret.
 - The signer and the signing adapter are decided, not built (ADR-023 section 11, ADR-006, ADR-017):
@@ -675,8 +678,9 @@ built yet, and how the gap is held until it is:
 - Tokens per operation are decided, not built (ADR-023 section 11): an installation token is
   made for one operation, narrowed to the repositories and the permissions it needs, held in
   memory and revoked when the operation ends. No command writes to the code host yet, and the
-  one workflow of this repository that mints an App token is `candidate.yml`, for a read, once
-  for the whole job `changes`.
+  workflows of this repository that mint an App token are two: `candidate.yml`, for a read, once
+  for the whole job `changes`; and, until the Milestone 3 exit, `rehearsal.yml`, for a write to
+  `gora-tools/gora-sandbox` alone, started by a person.
 - The server's hardening and its verification of inbound requests are decided, not built (ADR-019
   section 5): a signature checked before a body is parsed, the Pod Security Standard `restricted`
   with a read-only root file system, no Kubernetes API token, a NetworkPolicy that denies by

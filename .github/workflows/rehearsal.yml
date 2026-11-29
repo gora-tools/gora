@@ -1,0 +1,112 @@
+name: Rehearsal
+
+# Gate-defining file (ADR-0016 rule 7). A person starts it from main with workflow_dispatch, and
+# it rehearses GORA's tag writer on a sandbox repository, as GORA's own GitHub App. It measures
+# what no offline test can show and ADR-006 leaves to "the rehearsal on a sandbox repository
+# before the first live tag": whether GitHub stores a message as sent (the comparison is byte for
+# byte), whom it sets as the tagger when the App writes, the status and the text of a ruleset's
+# refusal, and that the rulesets let the App create a tag and refuse it an update and a deletion.
+# The first live tag in gora cannot be undone (ruleset protect-release-tags: no update, no
+# deletion, no bypass), so it is made first in gora-tools/gora-sandbox, which holds the same
+# rulesets.
+#
+# What it runs is tests/fixtures/github/rehearse_tags.py: one tag in the series v0.0.<n>-rc, then
+# an update and a deletion of its ref, which the rulesets must refuse. It writes what the host
+# answered to a directory and this job uploads it as the artifact rehearsal-answers; a person
+# turns the answers that a test uses into fixtures, by hand, in a later pull request.
+#
+# A person starts it from main, and the environment gora is what keeps every other ref out: only
+# main reaches the environment, and with it the App's key (L22). A sandbox tag is as permanent
+# as a real one, which is why the series is one that no version of gora needs.
+#
+# The token the job makes is the App's installation token narrowed to the one repository
+# gora-tools/gora-sandbox, with permission to write its contents and read its metadata: it can
+# write the contents of the sandbox and of nothing else. tests/unit/test_tag_rehearsal.py holds
+# that narrowing, the six inputs of the token step.
+#
+# The risk this accepts, as candidate.yml states its own: the App's private key can create
+# version and state tags and write gora/* branches, and every step of the job can read it, because
+# the runner holds every secret a job references for the whole job. The order of the steps changes
+# none of that; the token is made last before its use only to shorten its life. What the job runs
+# is the code of a commit already on main, its dependencies locked by hash in uv.lock, four
+# third-party actions pinned by commit, and an environment that only main reaches. The risk ends
+# when the key moves to a signer and the job holds none (ADR-023 section 11).
+#
+# The job never uses the token of Actions, and nothing of the event reaches a script: no
+# expression appears inside a run.
+#
+# This file and tests/fixtures/github/rehearse_tags.py are removed at the Milestone 3 exit
+# (ADR-009).
+
+on:
+  workflow_dispatch:
+
+# Nothing by default; the job asks for what it needs.
+permissions: {}
+
+jobs:
+  rehearse:
+    name: rehearse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The App's variable and key are the environment's.
+    environment: gora
+    permissions:
+      contents: read
+    # Two runs must not pick the same name.
+    concurrency:
+      group: rehearsal
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The exact uv and Python the release image is built with. shell: bash is pipefail:
+      # versions.sh exiting 2 fails the step.
+      - name: Read the exact uv and Python
+        id: versions
+        shell: bash
+        run: scripts/gate/versions.sh | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install uv, and select that Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ steps.versions.outputs.uv }}
+          python-version: ${{ steps.versions.outputs.python }}
+          enable-cache: false
+
+      # uv.lock exactly, as the release image installs it. This job can read the App's key, so it
+      # runs no package the lock has no use for here.
+      - name: Install the locked environment
+        run: make sync-run
+
+      # GORA's App, narrowed to the sandbox, to write its contents. Made last before its use. It
+      # is revoked when the job ends: skip-token-revoke is not set.
+      - name: Make the App's installation token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.GORA_APP_ID }}
+          private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
+          owner: gora-tools
+          repositories: gora-sandbox
+          permission-contents: write
+          permission-metadata: read
+
+      # The token reaches the script through env and from nowhere else. The script is not a GORA
+      # command, so the token is not GORA_GITHUB_TOKEN.
+      - name: Rehearse the tag writer on the sandbox
+        env:
+          SANDBOX_TOKEN: ${{ steps.token.outputs.token }}
+        run: uv run --no-sync python tests/fixtures/github/rehearse_tags.py "$RUNNER_TEMP/rehearsal"
+
+      # What the host answered, also when a step did not end as expected.
+      - name: Keep the answers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-answers
+          path: ${{ runner.temp }}/rehearsal
+          retention-days: 14
