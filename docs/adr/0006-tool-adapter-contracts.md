@@ -24,6 +24,8 @@ step's, not built (correction)
 **Amended:** 2026-11-27 — the registry adapter reads a digest and its bundles on GHCR (ADR-018)
 **Amended:** 2026-11-28 — a path begins with "/", so it cannot name another host (ADR-017)
 **Amended:** 2026-11-28 — the GitHub writer creates a version tag, check-then-act (L10, L22)
+**Amended:** 2026-11-28 — the rehearsal of `create_tag` on a sandbox repository; a dated note
+restored (correction)
 
 ---
 
@@ -132,6 +134,12 @@ at its end) breaks `create_tag` in one of two ways. It echoes the stored text, a
 sent, and a second call ends in a false `refused`. Not measured: the rehearsal on a sandbox
 repository before the first live tag measures it, with whom GitHub sets as the tagger, the text
 of a 422 from a ruleset, and that the rulesets let the App create a tag and refuse it an update.
+The rehearsal is `tests/fixtures/github/rehearse_tags.py`, which `.github/workflows/rehearsal.yml`
+runs: a person starts it from `main`, in the environment `gora`, with GORA's App token narrowed to
+`gora-tools/gora-sandbox` and to `contents: write`. It makes one annotated tag in the series
+`v0.0.<n>-rc`, then tries an update and a deletion of its ref, and writes what the host answered.
+Its answers become fixtures by hand, in a later pull request. Both files are removed at the
+Milestone 3 exit.
 
 What the writer reads of its other answers it reads as the reader reads its own, field by field,
 and an answer that is not the expected one is a `GitHubError`: a pull request's `number` is
@@ -419,8 +427,8 @@ first of them.
   repository the token cannot see, so nothing in the core takes a 404 for "there is no such
   file". The core's `missing_ok` and the writer's `get_file_sha`, its one use and a read that
   nothing in `src` called, are removed, and every status of 400 or more is a `GitHubError`.
-  The writer loses that read as it lost the read of a branch's head, and its operations are
-  those listed under "Operations" above.
+  The writer loses that read as it lost the read of a branch's head, and its operations are the
+  five that remain.
 
 #### Git Adapter
 

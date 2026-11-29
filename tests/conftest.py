@@ -416,7 +416,14 @@ class _HermeticGuard:
 # Tracked .py files under the test paths that are not test modules. Anything else tracked
 # there must be collected. Keep it short: every entry is a file the suite-size guard skips.
 NOT_TEST_MODULES = frozenset({"__init__.py", "conftest.py"})
-NOT_TEST_FILES = frozenset({"tests/audit_fakes.py"})
+# The rehearsal of the tag writer (ADR-006) is a script, not a test module; its entry goes with
+# the script at the Milestone 3 exit.
+NOT_TEST_FILES = frozenset(
+    {
+        "tests/audit_fakes.py",
+        "tests/fixtures/github/rehearse_tags.py",
+    }
+)
 
 
 def _require_pinned_python(root: Path) -> None:

@@ -182,6 +182,14 @@ def tls_context() -> ssl.SSLContext:
     return context
 
 
+def default_transport() -> httpx2.BaseTransport:
+    """The transport every outbound client uses when it is given none, written once: TLS over
+    ``tls_context``, no environment, no retry, HTTP/1.1."""
+    return httpx2.HTTPTransport(
+        verify=tls_context(), trust_env=False, retries=0, http1=True, http2=False
+    )
+
+
 def client(
     *,
     timeout: float,
@@ -190,9 +198,7 @@ def client(
 ) -> httpx2.Client:
     """A client with ``headers`` and ``timeout``, built as the module's docstring says."""
     if transport is None:
-        transport = httpx2.HTTPTransport(
-            verify=tls_context(), trust_env=False, retries=0, http1=True, http2=False
-        )
+        transport = default_transport()
     return httpx2.Client(
         transport=transport,
         trust_env=False,
