@@ -11,10 +11,12 @@ import httpx2
 import pytest
 
 from gora.adapters.github import GitHubAdapter, GitHubError, PullRequest, TagExistsError
-from gora.adapters.github._http import GITHUB_API
+from gora.adapters.github._http import GITHUB_API, HttpCore
 from gora.audit.logger import AuditLogger
 from gora.domain.release import identifiers
-from gora.domain.release.tags import Tag
+from gora.domain.release.candidates import Candidate, Commit
+from gora.domain.release.tags import Tag, rc_tag_message, recorded
+from gora.domain.release.versions import Version
 from tests.audit_fakes import intercept_transport, mock_transport
 from tests.unit.test_github_reader import DEEP, replay
 from tests.unit.test_identifiers import INVALID_REPOS
@@ -1171,3 +1173,168 @@ def test_a_tag_that_is_listed_and_then_gone_is_failed_not_created() -> None:
 
     assert host.writes() == []
     assert _outcome(audit) == "failed"
+
+
+# --- create_tag on the answers recorded on gora-sandbox -------------------------------------
+#
+# The rehearsal's first run (``Rehearsal``, run 46214006635) made ``v0.0.1-rc`` in
+# ``gora-tools/gora-sandbox`` as GORA's App; its answers are ``tests/fixtures/github/sandbox-*``.
+
+SANDBOX = "gora-tools/gora-sandbox"
+SANDBOX_TAG = "v0.0.1-rc"
+SANDBOX_COMMIT = "66eb2fb5b7f3b9707e5007eaf4bb6aaf47b3d382"
+SANDBOX_OBJECT = "64f8732f583b97dcd472a7021461c42949c48d4a"
+_SANDBOX_REPO_PATH = f"/repos/{SANDBOX}"
+_MATCHING = ("GET", f"{_SANDBOX_REPO_PATH}/git/matching-refs/tags/v")
+_POST_TAGS = ("POST", f"{_SANDBOX_REPO_PATH}/git/tags")
+_POST_REFS = ("POST", f"{_SANDBOX_REPO_PATH}/git/refs")
+_GET_REF = ("GET", f"{_SANDBOX_REPO_PATH}/git/ref/tags/{SANDBOX_TAG}")
+_GET_TAG = ("GET", f"{_SANDBOX_REPO_PATH}/git/tags/{SANDBOX_OBJECT}")
+
+
+def _sandbox_message(digest: str = "a") -> str:
+    """The message of the rehearsal's tag, as ``rc_tag_message`` builds it for this digest."""
+    commit = Commit(
+        sha=SANDBOX_COMMIT, message="feat: rehearse the tag writer", changed=frozenset()
+    )
+    candidate = Candidate(commit=commit, version=Version.parse("0.0.1-rc"), changes=(commit,))
+    return rc_tag_message(
+        candidate,
+        artifact="sandbox",
+        image="ghcr.io/gora-tools/sandbox",
+        digest="sha256:" + digest * 64,
+        policy_digest="sha256:" + "b" * 64,
+    )
+
+
+def _recorded_message() -> str:
+    """The message the host stored, read from the recorded answer and never retyped."""
+    message = replay("sandbox-post-tag").json()["message"]
+    assert isinstance(message, str)
+    return message
+
+
+class SandboxHost:
+    """The recorded answers, routed by method and path; each key serves its list in order."""
+
+    def __init__(self, routes: dict[tuple[str, str], list[str]]) -> None:
+        self.routes = {key: list(names) for key, names in routes.items()}
+        self.requests: list[tuple[str, str]] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        key = (request.method, request.url.path)
+        self.requests.append(key)
+        names = self.routes.get(key)
+        assert names, f"a request nothing recorded answers: {key}"
+        return replay(names.pop(0))
+
+
+def _sandbox_tagger(host: SandboxHost, audit: AuditLogger) -> GitHubAdapter:
+    return GitHubAdapter(SANDBOX, "ghs_-test-token", audit=audit, transport=mock_transport(host))
+
+
+def _sandbox_outcome(audit: _CapturingAudit) -> str:
+    events = [e for e in audit.events if e["action"] == "github.create_tag"]
+    assert len(events) == 1
+    return str(events[0]["details"]["outcome"])
+
+
+def _sandbox_created() -> dict[tuple[str, str], list[str]]:
+    return {
+        _MATCHING: ["sandbox-tag-refs-none"],
+        _POST_TAGS: ["sandbox-post-tag"],
+        _POST_REFS: ["sandbox-post-ref"],
+    }
+
+
+def _sandbox_present() -> dict[tuple[str, str], list[str]]:
+    return {
+        _MATCHING: ["sandbox-tag-refs"],
+        _GET_REF: ["sandbox-ref-tag-v0.0.1-rc"],
+        _GET_TAG: ["sandbox-tag-v0.0.1-rc"],
+    }
+
+
+def test_sandbox_message_is_what_rc_tag_message_builds_and_recorded_accepts_it() -> None:
+    message = _recorded_message()
+
+    assert message == _sandbox_message()
+    assert message.endswith("\n") and not message.endswith("\n\n")
+    assert recorded(SANDBOX_TAG, message, artifact="sandbox", tag_prefix="") is not None
+
+
+def test_sandbox_a_missing_tag_is_created_on_the_recorded_answers() -> None:
+    host, audit = SandboxHost(_sandbox_created()), _CapturingAudit()
+    message = _recorded_message()
+
+    tag = _sandbox_tagger(host, audit).create_tag(SANDBOX_TAG, SANDBOX_COMMIT, message)
+
+    assert tag == Tag(SANDBOX_TAG, SANDBOX_COMMIT, message)
+    assert host.requests == [_MATCHING, _POST_TAGS, _POST_REFS]
+    assert [(e["action"], e["details"].get("outcome")) for e in audit.events] == [
+        ("github.create_tag_object", None),
+        ("github.create_tag", "created"),
+    ]
+    assert audit.events[0]["details"]["object"] == SANDBOX_OBJECT
+    assert audit.events[1]["details"]["object"] == SANDBOX_OBJECT
+
+
+def test_sandbox_a_tag_that_is_there_as_asked_is_present_and_nothing_is_written() -> None:
+    host, audit = SandboxHost(_sandbox_present()), _CapturingAudit()
+    message = _recorded_message()
+
+    tag = _sandbox_tagger(host, audit).create_tag(SANDBOX_TAG, SANDBOX_COMMIT, message)
+
+    assert tag == Tag(SANDBOX_TAG, SANDBOX_COMMIT, message)
+    assert host.requests == [_MATCHING, _GET_REF, _GET_TAG]
+    assert _actions(audit) == ["github.create_tag"]
+    assert _sandbox_outcome(audit) == "present"
+
+
+def test_sandbox_a_tag_that_is_there_with_another_message_is_refused() -> None:
+    host, audit = SandboxHost(_sandbox_present()), _CapturingAudit()
+
+    with pytest.raises(TagExistsError):
+        _sandbox_tagger(host, audit).create_tag(
+            SANDBOX_TAG, SANDBOX_COMMIT, _sandbox_message(digest="c")
+        )
+
+    assert host.requests == [_MATCHING, _GET_REF, _GET_TAG]
+    assert _actions(audit) == ["github.create_tag"]
+    assert _sandbox_outcome(audit) == "refused"
+
+
+def test_sandbox_a_rulesets_422_on_the_ref_is_failed_with_the_operation_and_the_status() -> None:
+    """The recorded 422 of a ruleset, an update's, answers the write of the ref; the read again
+    finds no ref. Its text holds line breaks, so GORA shows none of it."""
+    routes = _sandbox_created()
+    routes[_POST_REFS] = ["sandbox-patch-ref-refused"]
+    routes[_MATCHING] = ["sandbox-tag-refs-none", "sandbox-tag-refs-none"]
+    host, audit = SandboxHost(routes), _CapturingAudit()
+
+    with pytest.raises(GitHubError) as info:
+        _sandbox_tagger(host, audit).create_tag(SANDBOX_TAG, SANDBOX_COMMIT, _recorded_message())
+
+    assert not isinstance(info.value, TagExistsError)
+    assert host.requests == [_MATCHING, _POST_TAGS, _POST_REFS, _MATCHING]
+    assert str(info.value) == f"POST {_SANDBOX_REPO_PATH}/git/refs -> 422"
+    assert "Repository rule violations" not in str(info.value)
+    assert _actions(audit) == ["github.create_tag_object", "github.create_tag"]
+    assert _sandbox_outcome(audit) == "failed"
+
+
+def test_sandbox_a_rulesets_422_on_a_deletion_is_a_github_error_of_the_same_form() -> None:
+    path = f"{_SANDBOX_REPO_PATH}/git/refs/tags/{SANDBOX_TAG}"
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append((request.method, request.url.path))
+        return replay("sandbox-delete-ref-refused")
+
+    core = HttpCore("ghs_-test-token", timeout=10.0, transport=mock_transport(handler))
+
+    with pytest.raises(GitHubError) as info:
+        core.send("DELETE", path)
+
+    assert seen == [("DELETE", path)]
+    assert str(info.value) == f"DELETE {path} -> 422"

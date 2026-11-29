@@ -26,6 +26,7 @@ step's, not built (correction)
 **Amended:** 2026-11-28 — the GitHub writer creates a version tag, check-then-act (L10, L22)
 **Amended:** 2026-11-28 — the rehearsal of `create_tag` on a sandbox repository; a dated note
 restored (correction)
+**Amended:** 2026-11-28 — the rehearsal measured how GitHub stores a tag and refuses a move
 
 ---
 
@@ -116,8 +117,9 @@ After any failure of the ref's write (an error status, a timeout, a broken conne
 that fails its check, in which case the ref most likely exists), the ref may or may not exist, so
 the tag is read again as above: present and the same is `present`, present and another is
 `refused`, absent is `failed` with the error of the write as it was. A 422 is either "Reference
-already exists" or a ruleset's refusal, which is not measured, and the read again tells the two
-apart. When the read again fails too, the call is `failed` with the error of the write, and whether
+already exists", which is not measured, or a ruleset's refusal, which is measured: its message is
+"Repository rule violations found" and a reason, with line breaks, so GORA's error shows the
+operation and the status alone. The read again tells the two apart. When the read again fails too, the call is `failed` with the error of the write, and whether
 the ref exists is unknown until the next call, which reads first and so settles it. The write is
 never retried. A tag object that no ref names is harmless: the rulesets hold refs, an object no ref
 names is unreachable and nothing reads it, and a later call makes another; the read again is what
@@ -131,15 +133,26 @@ recorded only after its object exists. No event holds the message. The compariso
 message from the one GitHub stores: a host that changes a message when it stores it (a newline added
 at its end) breaks `create_tag` in one of two ways. It echoes the stored text, and every call ends
 `failed` at the check of the `git/tags` answer, with an object and no ref; or it echoes what was
-sent, and a second call ends in a false `refused`. Not measured: the rehearsal on a sandbox
-repository before the first live tag measures it, with whom GitHub sets as the tagger, the text
-of a 422 from a ruleset, and that the rulesets let the App create a tag and refuse it an update.
-The rehearsal is `tests/fixtures/github/rehearse_tags.py`, which `.github/workflows/rehearsal.yml`
+sent, and a second call ends in a false `refused`. The rehearsal measured it (`Rehearsal`, run
+46214006635, 2026-11-28, `v0.0.1-rc` in `gora-tools/gora-sandbox`):
+- GitHub echoes and stores the message byte for byte, so the comparison holds.
+- The tagger is the App's bot user, `gora-release[bot]`, whose e-mail carries the user id
+  `340846916`, not the App's id `5270513`. This is a fact, not a mechanism: nothing checks who
+  made a tag, and no test or code holds the id.
+- The tag is not signed (`"verification": {"verified": false, "reason": "unsigned"}`): what makes
+  an rc tag GORA's is the ruleset that lets only the App create it and the trailer GORA reads
+  back, never a signature.
+- The rulesets let the App create a tag and refuse it an update and a deletion, each with a 422
+  whose message is "Repository rule violations found" and a reason (`Cannot update this protected
+  ref.`, `Cannot delete this tag`).
+
+The answers are the fixtures `tests/fixtures/github/sandbox-*.http`, replayed by
+`tests/unit/test_github_adapter.py`. The rehearsal is `tests/fixtures/github/rehearse_tags.py`, which `.github/workflows/rehearsal.yml`
 runs: a person starts it from `main`, in the environment `gora`, with GORA's App token narrowed to
 `gora-tools/gora-sandbox` and to `contents: write`. It makes one annotated tag in the series
 `v0.0.<n>-rc`, then tries an update and a deletion of its ref, and writes what the host answered.
-Its answers become fixtures by hand, in a later pull request. Both files are removed at the
-Milestone 3 exit.
+Its answers are the fixtures above, made by hand. The rehearsal stays until the Milestone 3 exit,
+when both files are removed.
 
 What the writer reads of its other answers it reads as the reader reads its own, field by field,
 and an answer that is not the expected one is a `GitHubError`: a pull request's `number` is

@@ -656,14 +656,18 @@ built yet, and how the gap is held until it is:
   core still passes any installation token.
 - GORA's GitHub App exists (ADR-011): its key is a secret of the environment `gora`, which only
   `main` reaches (L22), and rulesets let it alone create version tags and state tags and write
-  `gora/*` branches (L10, L17, L22). It has created no tag and no branch yet, and no command of
-  GORA writes to the code host: `gora changes` reads it with `GORA_GITHUB_TOKEN`, an installation
+  `gora/*` branches (L10, L17, L22). It has created no tag and no branch in `gora`, and one tag,
+  `v0.0.1-rc`, in `gora-tools/gora-sandbox` by the rehearsal, and no command of GORA writes to
+  the code host: `gora changes` reads it with `GORA_GITHUB_TOKEN`, an installation
   token; a token of a user account is refused. The GitHub writer has `create_tag` (ADR-006): it
   writes exactly the name, commit and message it is given, reads the tag first and never moves
-  one; no command calls it and no live tag has been made. The first is rehearsed on a sandbox
-  repository with the same rulesets before registration makes one, which measures what a test
-  cannot: how GitHub stores a message, whom it sets as the tagger, the text of a ruleset's
-  refusal, and that the rulesets let the App create a tag and refuse it an update. The workflow
+  one; no command calls it and no tag has been made in `gora`. The first is rehearsed on a sandbox
+  repository with the same rulesets before registration makes one. The rehearsal's first run
+  (`Rehearsal`, run 46214006635, 2026-11-28) measured what a test cannot: GitHub stores the
+  message byte for byte; the tagger is the App's bot user, `gora-release[bot]`, and the tag is
+  not signed; the rulesets let the App create a tag and refuse it an update and a deletion, each
+  with a 422 whose message is "Repository rule violations found" and a reason. Its answers are
+  fixtures (`tests/fixtures/github/sandbox-*.http`). The workflow
   `.github/workflows/rehearsal.yml` is that rehearsal of the first tag: a person starts it from
   `main`, it makes its tag in `gora-tools/gora-sandbox` and never in `gora`, and it is removed at
   the Milestone 3 exit (ADR-006). The organization permission "Members: read" (ADR-022 section 14)
