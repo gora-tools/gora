@@ -29,6 +29,7 @@ restored (correction)
 **Amended:** 2026-11-28 — the rehearsal measured how GitHub stores a tag and refuses a move
 **Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-017)
 **Amended:** 2026-11-28 — the Sigstore adapter verifies a bundle offline from a pinned root (ADR-005)
+**Amended:** 2026-11-29 — the Sigstore adapter's port is the evidence check's `BundleVerifier`
 
 ---
 
@@ -644,8 +645,9 @@ with the code.
 
 Verifies a Sigstore bundle of the public instance, offline, from a trusted root GORA pins, for
 the evidence check of registration (ADR-018 section 4, ADR-027 section 7). Built in
-`gora.adapters.sigstore` on sigstore-python (ADR-005); no command calls it yet: registration
-will, and its port will be the consumer's, as `Registry` and `CodeHost` are.
+`gora.adapters.sigstore` on sigstore-python (ADR-005). Its port is its consumer's, as `Registry`
+and `CodeHost` are: `BundleVerifier`, owned by the evidence check in `gora.services.evidence`.
+No command calls either yet: registration will.
 
 Operation: `SigstoreVerifier().verify(bundle, signers=...)`. Input: a bundle's bytes, as the
 registry adapter returns them, and the Sigstore identities the policy names for the role

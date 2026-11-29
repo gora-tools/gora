@@ -444,7 +444,7 @@ review hold it.
 | L4 | `main` is always promotable: unfinished work is behind flags; a red `main` is fixed forward. | connect contract; review | ADR-022 §1, §4 | contract |
 | L5 | A feature branch produces no artifact: nothing built from it is registered, tagged or promoted, or pushed where candidates come from. | GORA refuses a digest whose provenance, or whose builder's certificate, names a ref other than `main` | ADR-022 §4 | planned |
 | L6 | A merged branch is deleted. GORA deletes its own `gora/*` branches; unmerged branches past the policy's age are reported, never deleted. | repository setting (connect check); GORA | ADR-022 §13 | on the host: the repository deletes head branches after merge; the connect check, GORA's deletion of its `gora/*` branches and the report of unmerged branches planned |
-| L7 | GORA never builds. The project's CI builds each candidate once and hands over a digest with provenance. | GORA has no build operation; evidence check (ADR-018) | ADR-001, ADR-022 §3 | by design; evidence check planned |
+| L7 | GORA never builds. The project's CI builds each candidate once and hands over a digest with provenance. | GORA has no build operation; evidence check (ADR-018) | ADR-001, ADR-022 §3 | by design; the evidence check is built (`gora.services.evidence`), and no command calls it yet |
 | L8 | A candidate is a commit on `main` whose declared inputs differ from those of the artifact's newest registered candidate or, while it has none, a commit merged after its declaration that changes more than release files. Release files are never inputs. | policy validation; GORA | ADR-022 §4, ADR-026 §9 | planned |
 | L9 | An artifact does not carry its version; it carries its source commit (`org.opencontainers.image.revision`). | GORA refuses a digest whose revision is not the source commit | ADR-022 §3 | GORA's own image in force (CI `assemble` refuses an index without its revision); refusal of a digest planned |
 | L10 | Only GORA creates version tags: `vX.Y.Z-rc` on the source commit when it registers a candidate, in the first-parent order of `main`, never on an older commit after a newer one; and `vX.Y.Z` on the same source commit when that version first enters `prod`. A tag never moves. | tag rulesets `protect-release-tags` (no update, no deletion, no bypass) and `release-tags-creation` (creation, with GORA's machine identity its only bypass); GORA | ADR-018 §7, ADR-022 §6, ADR-024 §2, §10 | on the host: no update or deletion, and no creation by any identity but GORA's; planned: GORA's tagging |
@@ -560,6 +560,19 @@ built yet, and how the gap is held until it is:
   and its certificate's fields (ADR-005, ADR-006). No command uses the rules or the adapter yet:
   registration will. Decided, not built: a bundle of GitHub's instance (`sigstore: github`) and
   a signature by a `publicKey`, which the library does not verify (ADR-005).
+- The evidence check is built in `gora.services.evidence` (ADR-018 sections 2 and 4, ADR-027
+  sections 6 and 7): from a candidate's index digest it reads the index and the bundles of the
+  index and of each platform manifest through the port `Registry`, verifies each bundle with the
+  artifact's builders as the signers through its own port `BundleVerifier`, which
+  `SigstoreVerifier` satisfies, and requires the full set of ADR-018 section 2: a signature and
+  provenance for the index, a signature, provenance and one SBOM for each platform manifest, the
+  attestation manifests of buildx left out. It refuses a bundle that does not verify, a missing
+  piece, a second of one kind and an index whose revision is not the source commit (L9); it
+  binds provenance, and a signature and an SBOM, to the builder's certificate; and it reads of
+  an SBOM only the form of ADR-027 section 6. Every refusal is an `EvidenceError`, and its one
+  result is a `VerifiedCandidate`, which only it makes, with the lowest build level among the
+  provenances. A builder that is a `publicKey` is refused by name, and the time window of
+  ADR-027 section 7 is not checked. No command calls it yet: registration will.
 - A read-only Git adapter exists in `gora.adapters.git` (ADR-006): a commit with its message
   and changed paths, the first-parent history of a commit after another, each commit the
   same, the paths two commits differ in, a commit's blobs under given paths, and the commit that
