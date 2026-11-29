@@ -16,14 +16,14 @@ action ``sigstore/cosign-installer`` carried in that run, wrote it as a Sigstore
 What this proves: a real statement, written by cosign from GORA's own build, passes GORA's form and
 binding through ``read_statement`` and ``verify`` at Build L3, against certificate fields that are
 literals. They were read from the bundle's ``verificationMaterial.certificate.rawBytes`` with
-``openssl x509 -inform DER -text`` on 2026-11-27. GORA parses no X.509 (``certificate.py`` is a
-plain class; parsing the certificate is the Sigstore adapter's, not built yet), so these fields
-are not ones GORA extracted.
+``openssl x509 -inform DER -text`` on 2026-11-27. GORA parses no X.509 here (``certificate.py`` is
+a plain class; parsing the certificate is the Sigstore adapter's), so these fields are not ones
+this file extracted.
 
-What it does not prove: nothing here verifies the signature, and GORA did not verify this
-statement's signature; ``cosign`` did, in that run. A test ties the literals to the bundle's
-certificate once the Sigstore adapter, not built yet, parses it. The binding cases vary the
-certificate and ``Expected``, never the signed payload. Expectations are written out literally.
+What it does not prove: nothing in this file verifies the signature. ``test_sigstore_adapter.py``
+does, offline, and ties the literals to the bundle's certificate; this file checks the statement's
+form and binding. The binding cases vary the certificate and ``Expected``, never the signed
+payload. Expectations are written out literally.
 """
 
 import base64

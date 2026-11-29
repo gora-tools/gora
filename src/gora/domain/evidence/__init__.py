@@ -9,6 +9,10 @@ network. Verifying a signature and reading a certificate's fields are the adapte
 - ``provenance``: SLSA provenance in the one form GORA accepts, GitHub's ``workflow/v1``, its
   binding to the artifact's declaration and to the builder's certificate, and the build level
   it gives (ADR-018 sections 2 and 3).
+- ``index``: an OCI image index, read for its platform manifests, the attestation manifests
+  buildx adds left out, and the source commit it carries (ADR-018 section 2, L9).
+- ``attestations``: what GORA reads of a verified signature statement and of an SBOM statement,
+  and the kind of a statement (ADR-018 section 2, ADR-027 section 6).
 
-No command uses them yet.
+No command uses them yet; ``gora.services.evidence`` joins them.
 """
