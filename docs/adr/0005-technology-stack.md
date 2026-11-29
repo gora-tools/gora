@@ -5,6 +5,7 @@
 **Amended:** 2026-10-08 — persistence, rollback and CLI follow the release model (ADR-022, 023)
 **Amended:** 2026-10-08 — durable orchestration is not planned (correction)
 **Amended:** 2026-11-15 — the HTTP client is httpx2 (ADR-013 chose httpx)
+**Amended:** 2026-11-28 — Sigstore verification is sigstore-python, from a pinned trusted root (ADR-018)
 
 ---
 
@@ -25,6 +26,7 @@ The stack must support: API surface for Slack/CLI/HTTP triggers, bounded tool ad
 | Language | Python | Fast MVP iteration, strong ecosystem for API/automation/AI |
 | API framework | FastAPI | Async-capable, typed, OpenAPI generation, production-grade |
 | HTTP client | httpx2 | Maintained fork of httpx 0.28.1, same API; `TestClient` and the SDKs use it |
+| Sigstore verification | sigstore (sigstore-python) | Sigstore's own verifier: bundle, DSSE, Fulcio chain, SCT, log entry; in process, offline, from a pinned trusted root |
 | Slack integration | Slack Bolt (Python) | Official SDK, event/command/interaction handling |
 | CLI framework | Typer | Type-hint based, auto-generated help, Click underneath |
 | Workflow execution | Service-layer synchronous | No orchestration overhead until justified |
@@ -46,6 +48,77 @@ ADR-006 measured are the same: 65,536 characters in a URL and 100 KiB in an inco
 GORA's TLS context is its own (ADR-006, the egress rule) and goes to `httpx2` as `verify`,
 unchanged, so the trust store, the proxy rule and every bound are as they were; `httpcore2`
 imports `truststore` and does not use it under that context.
+
+**Sigstore verification (ADR-018, ADR-027 section 7, ADR-006).** GORA verifies a Sigstore bundle
+with `sigstore` (sigstore-python), in process, and with nothing else: the Sigstore adapter,
+`gora.adapters.sigstore`. The version is 4.5.1 (2026-10-20; Apache-2.0; Python 3.10 or newer).
+Measured on it by `tests/unit/test_sigstore_adapter.py`: a `Verifier` built from a trusted root
+read from a file (`TrustedRoot.from_file`, the public instance's root as the package ships it:
+two logs, two certificate authorities, two CT logs, one timestamp authority), with no TUF
+client, verifies both fixtures of `tests/fixtures/provenance/` (log entries `dsse/0.0.1`) with
+`verify_dsse` against the exact identity and the issuer. It returns the payloads whose hashes
+`test_provenance.py` and `test_provenance_own_build.py` pin, and the fields of GORA's own
+bundle's certificate equal the literals read there with `openssl`. It refuses the bundle with
+one byte of the payload changed (`DSSE: invalid signature`) and with another identity or issuer
+as the only signer (`0 of 1 policies succeeded`). Its limits, read in its source: a bundle must
+carry a certificate and exactly one transparency-log entry (`sigstore/models.py`, "expected
+certificate in bundle", "expected exactly one log entry in bundle"); the key that verifies is
+always the certificate's (`verify_dsse` in `sigstore/verify/verifier.py`); and on a certificate
+whose key is not an elliptic-curve key, `verify_dsse` raises a raw `TypeError`, not a
+`VerificationError`, so the adapter refuses such a key by name before the library verifies. So
+it verifies a keyless signature of the public instance, which is what GORA's own builder writes,
+and neither a bundle of GitHub's instance for a private repository, which carries a signed
+timestamp and no log entry (GitHub's documentation; no such bundle has been measured), nor a
+signature by a `publicKey` (ADR-027 section 7). Those two stay decided, not built
+(release-model section 13): the adapter refuses a signer of `sigstore: github` as a caller's
+error, until a library verifies such a bundle or an ADR decides GORA's own code for it.
+
+GORA builds the verifier only from a trusted root it pins:
+`src/gora/adapters/sigstore/trusted_root.json`, a byte-for-byte copy of the public instance's
+root that the locked `sigstore` wheel ships, its source, the date it was taken and its sha256
+recorded in the adapter's docstring, the sha256 also a constant. The adapter compares the file's
+bytes with that constant before it parses anything and refuses a mismatch. GORA calls none of
+the library's networked paths: no TUF update, no query of a log, no signing, no OIDC. A check
+holds it, not this text: a walk over every module under `src/` finds no attribute named
+`production` or `staging`, none of the names `ClientTrustConfig`, `SigningContext`,
+`TrustUpdater` or `UnsafeNoOp`, no import from `sigstore.sign`, `sigstore.oidc` or
+`sigstore._internal`, and no import of `requests`, `urllib3` or `tuf`, each kind shown found on
+a defect of its class; and the real-fixture tests verify under the network guard of TESTING
+rule 6, which fails a test that resolves a name or opens a socket, so the verification is shown
+to do no I/O. The egress rule (ADR-006) holds because verification does no I/O: the registry
+adapter fetches the bundle and hands over its bytes.
+
+The pinned root goes stale when Sigstore rotates a key or adds a log or an authority, and
+Dependabot does not move it. GORA fails closed: a bundle logged by a log or certified by an
+authority the pinned root lacks is refused, and GORA never refreshes a root at run time. The
+root changes only by a pull request that copies it from a newer locked wheel and changes the
+constant. A refresh script that verifies a newer root through TUF is not built.
+
+`uv.lock` gains 15 packages: `sigstore` 4.5.1, `sigstore-models` 0.0.6, `sigstore-rekor-types`
+0.0.18, `tuf` 7.0.1, `securesystemslib` 1.6.0, `rfc3161-client` 1.0.9, `rfc8785` 0.1.4, `id`
+1.6.1, `pyjwt` 2.15.1, `platformdirs` 4.14.5, `requests` 2.34.2, `urllib3` 2.8.0,
+`charset-normalizer` 3.5.2, `dnspython` 2.9.2 and `email-validator` 2.4.0, each uploaded at
+least 14 days before 2026-11-28; `cryptography` (declared from 50.0.2, since the adapter
+imports it), `pydantic` and `rich` were in it already, and no locked version changed. `httpx2`
+stays GORA's one HTTP client: `requests`, `urllib3` and `tuf` serve the library's paths GORA does
+not call, and no module of GORA imports them.
+
+Why 4.5.1 and not 4.6.0: 4.6.0 (2026-11-22) was younger than the two weeks a release must be,
+and GORA needs nothing from it; its changelog adds retries and `urllib3` to networked paths GORA
+does not call, Ed25519 certificates, Python 3.15, and a `VerificationError` in place of the raw
+exception for an RSA signing key, which the adapter refuses first. The lock holds 4.5.1, and
+`platformdirs` 4.14.5 and `charset-normalizer` 3.5.2 for the same reason, through
+`uv lock --upgrade-package`; Dependabot proposes the newer releases.
+
+Why not otherwise:
+- **cosign as a subprocess** verifies all three kinds, but puts a Go binary of 145,688,404 bytes
+  (`cosign-linux-amd64` v3.1.4) in the release image, a second surface for the image job's
+  scan, text across a process boundary, and network defaults switched off flag by flag. GORA's
+  CI running cosign is not GORA running it.
+- **GORA's own verifier on `cryptography`**: a certificate chain, SCTs and log proofs are what a
+  maintained library is for. For the two kinds sigstore-python lacks, only by an ADR, when a
+  project needs one.
+- **sigstore-go** (what `gh attestation verify` runs) is not Python.
 
 ### Persistence model
 

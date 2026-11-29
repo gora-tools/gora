@@ -28,6 +28,7 @@ step's, not built (correction)
 restored (correction)
 **Amended:** 2026-11-28 — the rehearsal measured how GitHub stores a tag and refuses a move
 **Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-017)
+**Amended:** 2026-11-28 — the Sigstore adapter verifies a bundle offline from a pinned root (ADR-005)
 
 ---
 
@@ -639,6 +640,62 @@ an attester is a key, GORA's signatures as an attester (ADR-018).
 *Enforcement class:* `review-only` until the adapter exists; the class it takes then is decided
 with the code.
 
+#### Sigstore Adapter
+
+Verifies a Sigstore bundle of the public instance, offline, from a trusted root GORA pins, for
+the evidence check of registration (ADR-018 section 4, ADR-027 section 7). Built in
+`gora.adapters.sigstore` on sigstore-python (ADR-005); no command calls it yet: registration
+will, and its port will be the consumer's, as `Registry` and `CodeHost` are.
+
+Operation: `SigstoreVerifier().verify(bundle, signers=...)`. Input: a bundle's bytes, as the
+registry adapter returns them, and the Sigstore identities the policy names for the role
+(`IdentitySigner`). Output: `Signed`, the DSSE payload as `provenance.verify` takes it and the
+certificate's fields as the domain's `Certificate`. The evidence rules stay in the domain
+(`certificate_problems`, `provenance`): the adapter reads the values and judges none of them.
+
+- **The caller's errors.** A `ValueError`, raised before anything is read: no signer, and a
+  signer whose `sigstore` is not `public`. GORA pins only the public instance's root, so a
+  signer of GitHub's instance is a caller's error; it stays decided, not built (ADR-005).
+- **The order.** (1) The library parses the bundle (`Bundle.from_json`). (2) A signing
+  certificate whose key is not an elliptic-curve key is refused by name, before the library
+  verifies, since sigstore 4.5.1 raises a raw `TypeError` on one. (3) The library verifies it
+  against `AnyOf` the signers' `Identity`, the SAN and the issuer exactly: the bundle, the DSSE
+  signature, the Fulcio chain at the log's time, the SCT and the log entry. It never returns a
+  payload from a signer the caller did not name, and no `UnsafeNoOp` policy is used in `src/`.
+  (4) A payload type that is not `application/vnd.in-toto+json` is refused: the library leaves
+  that check to its caller. (5) The certificate's fields are read.
+- **The fields.** `identity` is the certificate's one URI SAN; `issuer`, `source_commit`,
+  `source_ref`, `repository_id`, `build_config` and `runner_environment` are Fulcio's extensions
+  `.8`, `.13`, `.14`, `.15`, `.18` and `.11`, each found by the `oid` of the library's policy
+  class (`OIDCIssuerV2`, `OIDCSourceRepositoryDigest`, `OIDCSourceRepositoryRef`,
+  `OIDCSourceRepositoryIdentifier`, `OIDCBuildConfigURI`, `OIDCRunnerEnvironment`) and decoded
+  as a DER UTF8String by `cryptography`. An absent extension is the empty string.
+- **The refusals.** `SigstoreError`, each with the adapter's fixed reason for its step: not a
+  Sigstore bundle; the signing key is not ECDSA; the bundle does not verify; the payload is not
+  in-toto; the certificate's identity is not one URI (none, or more than one); an extension is
+  not a UTF8String. A bundle without exactly one log entry or without a certificate, which a
+  bundle of GitHub's instance and a signature by a key are, is refused while parsing, as not a
+  Sigstore bundle. The time window of ADR-027 section 7 is the domain's, at registration.
+- **The boundary.** Whatever the library raises, at any step, leaves as `SigstoreError`, raised
+  from it. For "not a Sigstore bundle" and "the bundle does not verify" the library's own text
+  follows when it is printable ASCII of at most `egress.MESSAGE_LIMIT` characters
+  (`egress.is_safe`); otherwise nothing follows. Nothing but `SigstoreError` and the caller's
+  `ValueError` leaves the operation.
+- **No network.** The verifier is built from a `TrustedRoot` alone: no URL, no TUF, no log
+  query, no signing, no OIDC. A walk over every module of `src/` holds it (ADR-005 lists what it
+  finds), and the real-fixture tests run under TESTING rule 6's network guard.
+- **The pinned root.** `trusted_root.json`, beside the adapter, a byte-for-byte copy of the
+  public instance's root that the locked `sigstore` wheel ships. Built with no argument, the
+  adapter reads it through `importlib.resources`, refuses it as a `SigstoreError` unless its
+  bytes hash to the constant `TRUSTED_ROOT_SHA256`, and only then parses it with
+  `TrustedRoot.from_file`. It is never refreshed at run time; it changes by a pull request
+  (ADR-005). A test may hand the adapter a `TrustedRoot`.
+- **Contract.** Input: bytes and signers. Output: `Signed`. Side effects: none; it reads one
+  file of its own package. Retry: none. Authorization: none.
+
+*Enforcement class:* `test` — `tests/unit/test_sigstore_adapter.py`, on the two real bundles of
+`tests/fixtures/provenance/`.
+
 #### Registry Adapter
 
 Reads a digest of an image and the Sigstore bundles attached to it, on GHCR, for the evidence
@@ -659,7 +716,7 @@ and `bundles(digest)`, the bytes of each Sigstore bundle attached to it.
   that says the package is not public and GORA reads public packages only, the second one that
   says there is no public package of that name (which a private package of another owner would
   answer as well); the credential a private package needs is decided with the first project that
-  has one, as `sigstore: github` and `publicKey` are (ADR-005, the note of 2026-11-27).
+  has one, as `sigstore: github` and `publicKey` are (ADR-005, Sigstore verification).
 - **Every answer is checked against what was asked.** A manifest's body hashes to the digest
   asked for, and its type is an OCI image index or an OCI image manifest, the same in its
   `Content-Type` and its `mediaType`. A blob's body hashes to its digest and has the size its
