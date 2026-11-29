@@ -55,11 +55,10 @@ bytes counted, a 3xx refused and never followed, no retry, and a cap on a path. 
 
 - a transport error, a refused answer (a 3xx, an encoded body, a body over the cap, the
   deadline) and a status of 400 or more are `SlackError`s whose message names the operation, the
-  status or the refusal, and never `resp.text`. Slack's own text, the `error` field of a JSON
-  body, is shown only when it is printable ASCII of at most 200 characters, white space shown as
-  one space before that check; for a 429, so is
-  `Retry-After`, when it is printable ASCII of at most 64 characters. No other field, header or
-  byte of an answer is shown;
+  status or the refusal, and never `resp.text`. Slack's own text, the `error` field of a JSON body,
+  is shown only when it is printable ASCII of at most 200 characters, white space shown as one space
+  before that check; for a 429, so is `Retry-After`, when it is printable ASCII of at most 64
+  characters. No other field, header or byte of an answer is shown;
 - a 200 whose body is not a JSON object, whose `ok` is not a JSON boolean, or whose `channel` or
   `ts`, on `ok: true`, is not a string of printable ASCII of at most 64 characters, is a
   `SlackError` "unexpected response" that names no value of the body, raised before the audit

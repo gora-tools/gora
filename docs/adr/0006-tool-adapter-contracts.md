@@ -116,15 +116,16 @@ one that exists.
 
 After any failure of the ref's write (an error status, a timeout, a broken connection, or an answer
 that fails its check, in which case the ref most likely exists), the ref may or may not exist, so
-the tag is read again as above: present and the same is `present`, present and another is
-`refused`, absent is `failed` with the error of the write as it was. A 422 is either "Reference
-already exists", which is not measured, or a ruleset's refusal, which is measured: its message is
-"Repository rule violations found" and a reason, with line breaks, so GORA's error shows that
-text on one line, its line breaks as spaces. The read again tells the two apart. When the read
-again fails too, the call is `failed` with the error of the write, and whether the ref exists is
-unknown until the next call, which reads first and so settles it. The write is never retried. A tag object that no ref names is harmless: the rulesets hold refs, an object no ref
-names is unreachable and nothing reads it, and a later call makes another; the read again is what
-keeps a call from leaving a ref that the caller is told is missing.
+the tag is read again as above: present and the same is `present`, present and another is `refused`,
+absent is `failed` with the error of the write as it was. A 422 is either "Reference already
+exists", which is not measured, or a ruleset's refusal, which is measured: its message is
+"Repository rule violations found" and a reason, with line breaks, so GORA's error shows that text
+on one line, its line breaks as spaces. The read again tells the two apart. When the read again
+fails too, the call is `failed` with the error of the write, and whether the ref exists is unknown
+until the next call, which reads first and so settles it. The write is never retried. A tag object
+that no ref names is harmless: the rulesets hold refs, an object no ref names is unreachable and
+nothing reads it, and a later call makes another; the read again is what keeps a call from leaving a
+ref that the caller is told is missing.
 
 The audit: every call that passed the caller's checks ends in exactly one event
 `github.create_tag`, with the repository, the name, the commit, `outcome` (one of `created`,
