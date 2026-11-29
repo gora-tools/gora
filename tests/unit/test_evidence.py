@@ -63,7 +63,7 @@ ATTESTATIONS = (
     "sha256:9d5a651127e7f8b30c21abbaade88ef9064fc71d2b360aa429fd461a4af2bfcd",
 )
 # The short forms the problems name.
-I, A, R = "sha256:2001a747", "sha256:70287dfb", "sha256:92b117f1"  # noqa: E741
+SHORT_INDEX, SHORT_AMD64, SHORT_ARM64 = "sha256:2001a747", "sha256:70287dfb", "sha256:92b117f1"
 OTHER_COMMIT = "a" * 40
 IN_TOTO_V1 = "https://in-toto.io/Statement/v1"
 
@@ -253,19 +253,19 @@ def test_the_real_bundles_hold_the_set_the_decision_names(cached: Cached) -> Non
 def test_a_manifest_without_its_sbom_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     del registry.attached[AMD64][2]
-    assert refused(registry, cached) == [(f"{A}.sbom", evidence.IS_MISSING)]
+    assert refused(registry, cached) == [(f"{SHORT_AMD64}.sbom", evidence.IS_MISSING)]
 
 
 def test_a_manifest_without_its_signature_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     del registry.attached[ARM64][0]
-    assert refused(registry, cached) == [(f"{R}.signature", evidence.IS_MISSING)]
+    assert refused(registry, cached) == [(f"{SHORT_ARM64}.signature", evidence.IS_MISSING)]
 
 
 def test_a_manifest_without_its_provenance_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     del registry.attached[ARM64][1]
-    assert refused(registry, cached) == [(f"{R}.provenance", evidence.IS_MISSING)]
+    assert refused(registry, cached) == [(f"{SHORT_ARM64}.provenance", evidence.IS_MISSING)]
 
 
 def test_an_index_without_its_provenance_is_refused(cached: Cached) -> None:
@@ -274,26 +274,26 @@ def test_an_index_without_its_provenance_is_refused(cached: Cached) -> None:
         b for b in registry.attached[INDEX] if kind_of(cached, b).endswith("provenance/v1")
     ]
     registry.attached[INDEX].remove(provenance[0])
-    assert refused(registry, cached) == [(f"{I}.provenance", evidence.IS_MISSING)]
+    assert refused(registry, cached) == [(f"{SHORT_INDEX}.provenance", evidence.IS_MISSING)]
 
 
 def test_an_index_without_its_signature_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     signature = [b for b in registry.attached[INDEX] if kind_of(cached, b).endswith("sign/v1")]
     registry.attached[INDEX].remove(signature[0])
-    assert refused(registry, cached) == [(f"{I}.signature", evidence.IS_MISSING)]
+    assert refused(registry, cached) == [(f"{SHORT_INDEX}.signature", evidence.IS_MISSING)]
 
 
 def test_a_second_provenance_for_one_manifest_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     registry.attached[ARM64].append(_bundle("amd64", "provenance"))
-    assert refused(registry, cached) == [(f"{R}.provenance", evidence.IS_REPEATED)]
+    assert refused(registry, cached) == [(f"{SHORT_ARM64}.provenance", evidence.IS_REPEATED)]
 
 
 def test_a_second_sbom_for_one_manifest_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     registry.attached[AMD64].append(_bundle("arm64", "sbom"))
-    assert refused(registry, cached) == [(f"{A}.sbom", evidence.IS_REPEATED)]
+    assert refused(registry, cached) == [(f"{SHORT_AMD64}.sbom", evidence.IS_REPEATED)]
 
 
 def test_every_missing_piece_is_listed(cached: Cached) -> None:
@@ -301,8 +301,8 @@ def test_every_missing_piece_is_listed(cached: Cached) -> None:
     del registry.attached[AMD64][2]
     del registry.attached[ARM64][0]
     assert refused(registry, cached) == [
-        (f"{A}.sbom", evidence.IS_MISSING),
-        (f"{R}.signature", evidence.IS_MISSING),
+        (f"{SHORT_AMD64}.sbom", evidence.IS_MISSING),
+        (f"{SHORT_ARM64}.signature", evidence.IS_MISSING),
     ]
 
 
@@ -325,7 +325,7 @@ def test_a_bundle_signed_by_another_identity_is_refused_though_the_set_is_full(
 ) -> None:
     registry = FakeRegistry()
     registry.attached[ARM64].append(FOREIGN_BUNDLE)
-    assert refused(registry, cached) == [(f"{R}.bundle[3]", evidence.DOES_NOT_VERIFY)]
+    assert refused(registry, cached) == [(f"{SHORT_ARM64}.bundle[3]", evidence.DOES_NOT_VERIFY)]
 
 
 def test_a_bundle_whose_bytes_changed_is_refused(cached: Cached) -> None:
@@ -336,15 +336,15 @@ def test_a_bundle_whose_bytes_changed_is_refused(cached: Cached) -> None:
     document["dsseEnvelope"]["payload"] = base64.b64encode(bytes(payload)).decode()
     registry.attached[AMD64][2] = json.dumps(document).encode()
     assert refused(registry, cached) == [
-        (f"{A}.bundle[2]", evidence.DOES_NOT_VERIFY),
-        (f"{A}.sbom", evidence.IS_MISSING),
+        (f"{SHORT_AMD64}.bundle[2]", evidence.DOES_NOT_VERIFY),
+        (f"{SHORT_AMD64}.sbom", evidence.IS_MISSING),
     ]
 
 
 def test_bytes_that_are_no_bundle_are_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     registry.attached[INDEX].append(b"not a bundle")
-    assert refused(registry, cached) == [(f"{I}.bundle[2]", evidence.DOES_NOT_VERIFY)]
+    assert refused(registry, cached) == [(f"{SHORT_INDEX}.bundle[2]", evidence.DOES_NOT_VERIFY)]
 
 
 def test_a_verified_bundle_that_is_no_statement_is_refused(cached: Cached) -> None:
@@ -353,15 +353,15 @@ def test_a_verified_bundle_that_is_no_statement_is_refused(cached: Cached) -> No
     registry.attached[AMD64].append(extra)
     verifier = Altered(cached, extra, like=_bundle("amd64", "signature"), payload=b"{}")
     assert refused(registry, verifier) == [
-        (f"{A}.bundle[3]._type", WRONG_STATEMENT_TYPE),
-        (f"{A}.bundle[3].predicateType", NOT_STRING),
+        (f"{SHORT_AMD64}.bundle[3]._type", WRONG_STATEMENT_TYPE),
+        (f"{SHORT_AMD64}.bundle[3].predicateType", NOT_STRING),
     ]
 
 
 def test_another_commit_is_refused_before_any_bundle_is_read(cached: Cached) -> None:
     registry = FakeRegistry()
     assert refused(registry, cached, commit=OTHER_COMMIT) == [
-        (f"{I}.index", evidence.ANOTHER_REVISION)
+        (f"{SHORT_INDEX}.index", evidence.ANOTHER_REVISION)
     ]
     assert registry.bundle_reads == []
 
@@ -371,7 +371,7 @@ def test_an_index_that_is_not_one_is_refused_with_its_digest(cached: Cached) -> 
     registry.documents[INDEX] = b"{}"
     problems = refused(registry, cached)
     assert problems
-    assert all(path.startswith(f"{I}.index") for path, _ in problems)
+    assert all(path.startswith(f"{SHORT_INDEX}.index") for path, _ in problems)
     assert registry.bundle_reads == []
 
 
@@ -380,8 +380,8 @@ def test_an_index_that_is_not_one_is_refused_with_its_digest(cached: Cached) -> 
 
 def test_a_floor_above_the_sboms_version_refuses_each_manifest(cached: Cached) -> None:
     assert refused(None, cached, sbom_floor="1.8") == [
-        (f"{A}.sbom.predicate.specVersion", attestations.BELOW_FLOOR),
-        (f"{R}.sbom.predicate.specVersion", attestations.BELOW_FLOOR),
+        (f"{SHORT_AMD64}.sbom.predicate.specVersion", attestations.BELOW_FLOOR),
+        (f"{SHORT_ARM64}.sbom.predicate.specVersion", attestations.BELOW_FLOOR),
     ]
 
 
@@ -415,21 +415,23 @@ def test_a_signature_or_an_sbom_counts_only_with_its_binding(
 ) -> None:
     bundle = _bundle("amd64", kind)
     verifier = Altered(cached, bundle, certificate=fields)
-    assert refused(None, verifier) == [(f"{A}.{kind}.certificate.{found[0]}", found[1])]
+    assert refused(None, verifier) == [(f"{SHORT_AMD64}.{kind}.certificate.{found[0]}", found[1])]
 
 
 @pytest.mark.parametrize("kind", ["signature", "sbom"])
 def test_another_workflow_of_the_repository_is_not_the_builder(cached: Cached, kind: str) -> None:
     bundle = _bundle("arm64", kind)
     verifier = Altered(cached, bundle, certificate={"identity": own.CALLER})
-    assert refused(None, verifier) == [(f"{R}.{kind}.certificate.identity", cert.NOT_A_SIGNER)]
+    assert refused(None, verifier) == [
+        (f"{SHORT_ARM64}.{kind}.certificate.identity", cert.NOT_A_SIGNER)
+    ]
 
 
 def test_a_provenance_counts_only_with_its_binding(cached: Cached) -> None:
     bundle = _bundle("amd64", "provenance")
     verifier = Altered(cached, bundle, certificate={"source_commit": OTHER_COMMIT})
     assert refused(None, verifier) == [
-        (f"{A}.provenance.certificate.sourceRepositoryDigest", cert.ANOTHER_COMMIT)
+        (f"{SHORT_AMD64}.provenance.certificate.sourceRepositoryDigest", cert.ANOTHER_COMMIT)
     ]
 
 
@@ -437,7 +439,7 @@ def test_a_statement_of_another_digest_is_refused(cached: Cached) -> None:
     registry = FakeRegistry()
     registry.attached[ARM64][0] = _bundle("amd64", "signature")
     assert refused(registry, cached) == [
-        (f"{R}.signature.subject[0].digest.sha256", ANOTHER_DIGEST)
+        (f"{SHORT_ARM64}.signature.subject[0].digest.sha256", ANOTHER_DIGEST)
     ]
 
 
@@ -488,7 +490,7 @@ def test_a_signer_of_the_foreign_fixture_is_not_the_builder(cached: Cached) -> N
     other = IdentitySigner.model_validate({"issuer": foreign.ISSUER, "identity": foreign.WORKFLOW})
     registry = FakeRegistry()
     problems = refused(registry, cached, builders=[other])
-    assert (f"{I}.bundle[0]", evidence.DOES_NOT_VERIFY) in problems
+    assert (f"{SHORT_INDEX}.bundle[0]", evidence.DOES_NOT_VERIFY) in problems
 
 
 # --- only the check makes a VerifiedCandidate ----------------------------------------------
