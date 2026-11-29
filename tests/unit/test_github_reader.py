@@ -975,8 +975,9 @@ ESCAPE = chr(27)
 
 UNSAFE_BODIES = {
     "a-control-character": error_body(f"Not{ESCAPE}[2J Found"),
-    "a-new-line": error_body("Not\nFound"),
-    "a-tab": error_body("Not\tFound"),
+    "only-white-space": error_body(" \n\t\r\n "),
+    "a-control-character-and-a-new-line": error_body("Not\n" + ESCAPE + "[2J Found"),
+    "201-characters-once-on-one-line": error_body("x" * 100 + "\n\n" + "x" * 100),
     "a-delete": error_body("Not" + chr(127) + "Found"),
     "over-200-characters": error_body("x" * 201),
     "not-ascii": error_body("Not Found" + chr(0xE9)),
@@ -989,6 +990,29 @@ UNSAFE_BODIES = {
     "nested-past-what-the-parser-reads": b"[" * 100_000,
     "bytes-that-are-no-text": bytes(range(128, 256)),
 }
+
+
+ONE_LINE_TEXTS = {
+    "a-new-line": ("Not\nFound", ": Not Found"),
+    "a-tab": ("Not\tFound", ": Not Found"),
+    "white-space-at-the-ends": ("\n\nNot Found\n\n", ": Not Found"),
+    "a-carriage-return-and-a-new-line": ("Not\r\n\r\nFound", ": Not Found"),
+    "a-workflow-command": ("\n::error::x", ": ::error::x"),
+    # Calibration: the limit reads the text on one line, 200 characters and not 201.
+    "200-characters-once-on-one-line": ("x" * 99 + "\n\n" + "x" * 100, f": {'x' * 99} {'x' * 100}"),
+}
+
+
+@pytest.mark.parametrize("case", list(ONE_LINE_TEXTS))
+def test_a_message_with_white_space_is_shown_on_one_line(case: str) -> None:
+    text, shown = ONE_LINE_TEXTS[case]
+    host = Host({REPO_PATH: lambda: httpx2.Response(500, content=error_body(text))})
+
+    with pytest.raises(GitHubError) as info:
+        reader_on(host).repository_id()
+
+    assert str(info.value) == f"GET {REPO_PATH} -> 500{shown}"
+    assert "\n" not in str(info.value)
 
 
 @pytest.mark.parametrize("body", list(UNSAFE_BODIES))

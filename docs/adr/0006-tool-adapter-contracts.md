@@ -27,6 +27,7 @@ step's, not built (correction)
 **Amended:** 2026-11-28 — the rehearsal of `create_tag` on a sandbox repository; a dated note
 restored (correction)
 **Amended:** 2026-11-28 — the rehearsal measured how GitHub stores a tag and refuses a move
+**Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-017)
 
 ---
 
@@ -115,15 +116,16 @@ one that exists.
 
 After any failure of the ref's write (an error status, a timeout, a broken connection, or an answer
 that fails its check, in which case the ref most likely exists), the ref may or may not exist, so
-the tag is read again as above: present and the same is `present`, present and another is
-`refused`, absent is `failed` with the error of the write as it was. A 422 is either "Reference
-already exists", which is not measured, or a ruleset's refusal, which is measured: its message is
-"Repository rule violations found" and a reason, with line breaks, so GORA's error shows the
-operation and the status alone. The read again tells the two apart. When the read again fails too, the call is `failed` with the error of the write, and whether
-the ref exists is unknown until the next call, which reads first and so settles it. The write is
-never retried. A tag object that no ref names is harmless: the rulesets hold refs, an object no ref
-names is unreachable and nothing reads it, and a later call makes another; the read again is what
-keeps a call from leaving a ref that the caller is told is missing.
+the tag is read again as above: present and the same is `present`, present and another is `refused`,
+absent is `failed` with the error of the write as it was. A 422 is either "Reference already
+exists", which is not measured, or a ruleset's refusal, which is measured: its message is
+"Repository rule violations found" and a reason, with line breaks, so GORA's error shows that text
+on one line, its line breaks as spaces. The read again tells the two apart. When the read again
+fails too, the call is `failed` with the error of the write, and whether the ref exists is unknown
+until the next call, which reads first and so settles it. The write is never retried. A tag object
+that no ref names is harmless: the rulesets hold refs, an object no ref names is unreachable and
+nothing reads it, and a later call makes another; the read again is what keeps a call from leaving a
+ref that the caller is told is missing.
 
 The audit: every call that passed the caller's checks ends in exactly one event
 `github.create_tag`, with the repository, the name, the commit, `outcome` (one of `created`,
@@ -374,9 +376,12 @@ first of them.
 - **A message holds no token, no query string and nothing httpx2 wrote (test).** It names the
   operation and the refusal's rule, and the host's own text only where it reports an error
   status, and then only as the `message` field of its JSON body, when that is printable ASCII of
-  at most 200 characters: a message that holds a control character, is longer or is not a string,
-  and a body that is not JSON, show nothing, and no other field or byte of the body is shown,
-  since a message reaches a terminal and the host's text is not trusted there.
+  at most 200 characters: white space is shown as one space (each run of ASCII white space,
+  with the ends stripped, before that check), so a text on several lines is shown on one; a
+  message that holds any other control character, is longer or is not a string, and a body that
+  is not JSON, show nothing, and no other field or byte of the body is shown, since a message
+  reaches a terminal and the host's text is not trusted there. The token check reads the text
+  with no white space, so a token broken by a line break or a space is still found.
 
   *Amended 2026-11-24 (a host's text that reflects a token):* "holds no token" held for GORA's
   own text, not for what a host sends: a host that reflected the token of the request in its

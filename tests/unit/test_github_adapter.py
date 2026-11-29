@@ -1304,9 +1304,9 @@ def test_sandbox_a_tag_that_is_there_with_another_message_is_refused() -> None:
     assert _sandbox_outcome(audit) == "refused"
 
 
-def test_sandbox_a_rulesets_422_on_the_ref_is_failed_with_the_operation_and_the_status() -> None:
+def test_sandbox_a_rulesets_422_on_the_ref_is_failed_with_its_cause_shown() -> None:
     """The recorded 422 of a ruleset, an update's, answers the write of the ref; the read again
-    finds no ref. Its text holds line breaks, so GORA shows none of it."""
+    finds no ref. Its text holds line breaks, so GORA shows it on one line: the cause is shown."""
     routes = _sandbox_created()
     routes[_POST_REFS] = ["sandbox-patch-ref-refused"]
     routes[_MATCHING] = ["sandbox-tag-refs-none", "sandbox-tag-refs-none"]
@@ -1317,8 +1317,10 @@ def test_sandbox_a_rulesets_422_on_the_ref_is_failed_with_the_operation_and_the_
 
     assert not isinstance(info.value, TagExistsError)
     assert host.requests == [_MATCHING, _POST_TAGS, _POST_REFS, _MATCHING]
-    assert str(info.value) == f"POST {_SANDBOX_REPO_PATH}/git/refs -> 422"
-    assert "Repository rule violations" not in str(info.value)
+    assert str(info.value) == (
+        f"POST {_SANDBOX_REPO_PATH}/git/refs -> 422: "
+        "Repository rule violations found Cannot update this protected ref."
+    )
     assert _actions(audit) == ["github.create_tag_object", "github.create_tag"]
     assert _sandbox_outcome(audit) == "failed"
 
@@ -1337,4 +1339,6 @@ def test_sandbox_a_rulesets_422_on_a_deletion_is_a_github_error_of_the_same_form
         core.send("DELETE", path)
 
     assert seen == [("DELETE", path)]
-    assert str(info.value) == f"DELETE {path} -> 422"
+    assert str(info.value) == (
+        f"DELETE {path} -> 422: Repository rule violations found Cannot delete this tag"
+    )

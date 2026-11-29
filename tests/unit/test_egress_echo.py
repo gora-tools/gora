@@ -159,6 +159,36 @@ def test_an_ordinary_slack_retry_after_is_still_shown() -> None:
     assert message == "POST /chat.postMessage -> 429: ratelimited (retry-after: 30)"
 
 
+# --- a token broken by white space ------------------------------------------------------------
+
+
+def test_a_github_text_with_the_credential_broken_by_a_line_break_is_not_shown_one_line() -> None:
+    text = "bad " + GITHUB_SENT[:2] + "\n" + GITHUB_SENT[2:]
+    collapsed = egress.one_line(text)
+    unspaced = "".join(text.split())
+    assert GITHUB_SENT not in collapsed and "ghs_" not in collapsed  # the collapsed text is clean
+    assert GITHUB_SENT in unspaced  # and the text with no white space holds it
+
+    assert _github(_answer(401, {"message": text})) == "GET /x -> 401"
+
+
+def test_a_github_text_with_another_shape_broken_inside_its_prefix_is_not_shown_one_line() -> None:
+    token = GITHUB_ELSE["classic"]
+    text = "bad " + token[:1] + " " + token[1:]
+    assert token not in egress.one_line(text) and "ghp_" not in egress.one_line(text)
+    assert "ghp_" in "".join(text.split())
+
+    assert _github(_answer(401, {"message": text})) == "GET /x -> 401"
+
+
+def test_a_slack_error_with_the_credential_broken_by_a_line_break_is_not_shown_one_line() -> None:
+    middle = len(SLACK_SENT) // 2
+    text = "invalid " + SLACK_SENT[:middle] + "\n" + SLACK_SENT[middle:]
+    assert SLACK_SENT not in egress.one_line(text)
+
+    assert _slack(_answer(200, {"ok": False, "error": text})) == "POST /chat.postMessage failed"
+
+
 # --- the credential, whatever the host's shapes ----------------------------------------------
 
 
