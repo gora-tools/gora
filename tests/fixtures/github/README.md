@@ -1,7 +1,7 @@
 # Recorded answers of the code host
 
 The real answers of GitHub's API that `tests/unit/test_github_reader.py` replays through
-`httpx2.MockTransport` (ADR-006, TESTING rule 5: a reader of foreign answers is proven on
+`httpx2.MockTransport`, and `tests/unit/test_github_adapter.py` the `sandbox-*` ones (ADR-006, TESTING rule 5: a reader of foreign answers is proven on
 answers a foreign producer made). Recorded once, on 2026-11-14, by `record.sh`, and never
 re-recorded: a test asserts these values, and a fresh recording would be another set of facts.
 The five `ref-tag-*` files were recorded later, on 2026-11-15, by the same script: it keeps a
@@ -18,6 +18,7 @@ the host sent them.
 | --- | --- | --- |
 | `gora-tools/gora-fixtures` | 1457970812 | created by the maintainer on 2026-11-14 as `gora-fixtures-before`, then renamed; public; holds the tags below |
 | `gora-tools/gora` | 1205220004 | GORA's own repository: its `v0.2.0-rc.1` to `v0.2.0-rc.6` are lightweight and outside the rc grammar |
+| `gora-tools/gora-sandbox` | 1476071550 | created by the maintainer on 2026-11-28, public, with gora's rulesets (gora-infra); holds `v0.0.1-rc`, made by the rehearsal's first run |
 
 ## The tags of `gora-fixtures`
 
@@ -121,3 +122,25 @@ when the run could not start or a file would have held a token.
 The answers are not fixtures until a person makes them so: the `.http` files a test uses are
 committed in a pull request that says the run they came from, and `replay()` in
 `tests/unit/test_github_reader.py` reads them as it reads the others.
+
+## The sandbox files
+
+The eight `sandbox-*.http` files are the answers of the rehearsal's first run (`Rehearsal`, run
+46214006635, 2026-11-28), which made `v0.0.1-rc` in `gora-tools/gora-sandbox` (id 1476071550) as
+GORA's App, on the commit `66eb2fb5b7f3b9707e5007eaf4bb6aaf47b3d382`; the tag object is
+`64f8732f583b97dcd472a7021461c42949c48d4a`. The bodies show the tagger `gora-release[bot]` (user
+id `340846916`) and the tag unsigned. They were copied out of the run's artifact
+`rehearsal-answers` byte for byte, with no final newline, and are never re-recorded. Their status
+lines say `HTTP/1.1`, since GORA's client speaks HTTP/1.1, where `record.sh` wrote `HTTP/2.0`.
+`tests/unit/test_github_adapter.py` replays them.
+
+| File | Request | What it shows |
+| --- | --- | --- |
+| `sandbox-tag-refs-none.http` | `GET .../git/matching-refs/tags/v` before the tag | `200 []` |
+| `sandbox-post-tag.http` | `POST .../git/tags`, as the App | `201`: the object, the message as sent, the tagger `gora-release[bot]` |
+| `sandbox-post-ref.http` | `POST .../git/refs` | `201`: `refs/tags/v0.0.1-rc` at the tag object |
+| `sandbox-tag-refs.http` | `GET .../git/matching-refs/tags/v` after | the one ref |
+| `sandbox-ref-tag-v0.0.1-rc.http` | `GET .../git/ref/tags/v0.0.1-rc` | its object, a tag |
+| `sandbox-tag-v0.0.1-rc.http` | `GET .../git/tags/<sha>` | the tag object as stored |
+| `sandbox-patch-ref-refused.http` | `PATCH .../git/refs/tags/v0.0.1-rc` with `force` | the ruleset's `422` for an update |
+| `sandbox-delete-ref-refused.http` | `DELETE .../git/refs/tags/v0.0.1-rc` | the ruleset's `422` for a deletion |

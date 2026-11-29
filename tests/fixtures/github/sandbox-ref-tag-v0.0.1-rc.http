@@ -1,0 +1,5 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+X-RateLimit-Reset: 1795921131
+
+{"ref":"refs/tags/v0.0.1-rc","node_id":"REF_kwDOV_sQfrNyZWZzL3RhZ3MvdjAuMC4xLXJj","url":"https://api.github.com/repos/gora-tools/gora-sandbox/git/refs/tags/v0.0.1-rc","object":{"sha":"64f8732f583b97dcd472a7021461c42949c48d4a","type":"tag","url":"https://api.github.com/repos/gora-tools/gora-sandbox/git/tags/64f8732f583b97dcd472a7021461c42949c48d4a"}}
