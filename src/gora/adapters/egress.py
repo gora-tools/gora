@@ -65,12 +65,16 @@ rate limit, the shapes of its tokens and, for a status, the words its error adds
 - a 3xx is refused and no redirect is followed, but for the one exception above;
 - a status of 400 or more is an error that names the status and shows the host's text only as
   the JSON field the host's ``Host`` names, when that is printable ASCII of at most
-  ``MESSAGE_LIMIT`` characters, and nothing else of the body; for the statuses a ``Host`` names it
-  also shows the values of the headers it names, when they are printable ASCII of at most
-  ``HEADER_LIMIT`` characters, and no other header. Each of those values, the text included, is
-  shown only when it holds neither the credential of the ``Authorization`` header the request
-  sent nor a string in the shape of the host's tokens (``Host.token_shapes``): a host that
-  reflects a token in its text would otherwise put it on the terminal. What is left out is the
+  ``MESSAGE_LIMIT`` characters, and nothing else of the body. The text is shown on one line:
+  each run of ASCII white space is one space and the ends are stripped, before the checks, and any
+  other control character, or a non-ASCII one, hides the text. For the statuses a ``Host`` names
+  it also shows the values of the headers it names, when they are printable ASCII of at most
+  ``HEADER_LIMIT`` characters, and no other header (a line break in a header is a broken answer,
+  not prose). Each of those values, the text included, is shown only when it holds neither the
+  credential of the ``Authorization`` header the request sent nor a string in the shape of the
+  host's tokens (``Host.token_shapes``): a host that reflects a token in its text would otherwise
+  put it on the terminal. The text's check reads it with no white space, so a token broken by a
+  line break or a space is found. What is left out is the
   value alone, and the error still names the operation and the status. A fragment of a token that
   has no prefix and is shorter than the whole is not detected: the host is the one the adapter
   names in code, over verified TLS. For a status the ``Host`` names in ``refusals``, the error
@@ -102,8 +106,11 @@ MAX_PATH = 2048  # characters: 5.6x the longest path an operation builds, 366 (A
 
 # The host's text, a header value or the text of an error body, is shown only when it is
 # printable ASCII and short, and holds no token (the credential sent, or a host's token shape):
-# an error message reaches a terminal, and the host's text is not trusted to be safe there.
+# an error message reaches a terminal, and the host's text is not trusted to be safe there. The
+# text of an error body is first put on one line (each run of ASCII white space is one space),
+# and its token check reads it with no white space; a header value keeps the strict rule.
 _PRINTABLE = re.compile(r"[ -~]+")
+_WHITE_SPACE = re.compile(r"[\t\n\v\f\r ]+")
 HEADER_LIMIT = 64
 MESSAGE_LIMIT = 200
 _DIGITS = re.compile(r"[0-9]{1,18}")
@@ -211,6 +218,12 @@ def client(
 def is_safe(value: str, limit: int) -> bool:
     """Whether ``value`` may reach a terminal: printable ASCII, at most ``limit`` characters."""
     return len(value) <= limit and _PRINTABLE.fullmatch(value) is not None
+
+
+def one_line(value: str) -> str:
+    """``value`` on one line: each run of ASCII white space (``[\\t\\n\\v\\f\\r ]``, never non-ASCII
+    white space) becomes one space, and the ends are stripped. Used for a host's text alone."""
+    return _WHITE_SPACE.sub(" ", value).strip(" ")
 
 
 def _credential(headers: Mapping[str, str]) -> str | None:
@@ -388,20 +401,26 @@ class BoundedRequest:
 
     def host_text(self, answer: Answer) -> str:
         """``: <text>``, the text field of the host's JSON body when it is safe to show, else
-        nothing.
+        nothing. The text is shown on one line: each run of ASCII white space is one space, and
+        the ends are stripped (``one_line``).
 
-        Safe is printable ASCII of at most ``MESSAGE_LIMIT`` characters that holds neither the
-        credential this request sent nor a string in the shape of the host's tokens: a host that
-        reflects a token in its text shows no text. Nothing else of the body is shown: not a
-        field, not a byte, whatever its size.
+        Safe is, once on one line, printable ASCII of at most ``MESSAGE_LIMIT`` characters; any
+        other character, a control character or a non-ASCII one, hides the whole text. The text
+        also holds neither the credential this request sent nor a string in the shape of the
+        host's tokens, looked for in the text with no white space at all, so a token broken by a
+        line break or a space is found: a host that reflects a token in its text shows no text.
+        Nothing else of the body is shown: not a field, not a byte, whatever its size.
         """
         try:
             data = answer.json()
         except UnexpectedError:  # not JSON: nothing of the body is shown
             return ""
         text = data.get(self._host.text_field) if isinstance(data, dict) else None
-        if isinstance(text, str) and is_safe(text, MESSAGE_LIMIT) and self._holds_no_token(text):
-            return f": {text}"
+        if not isinstance(text, str):
+            return ""
+        shown = one_line(text)
+        if is_safe(shown, MESSAGE_LIMIT) and self._holds_no_token_unspaced(text):
+            return f": {shown}"
         return ""
 
     def _holds_no_token(self, value: str) -> bool:
@@ -409,6 +428,16 @@ class BoundedRequest:
         if self._credential is not None and self._credential in value:
             return False
         return not self._host.has_token_shape(value)
+
+    def _holds_no_token_unspaced(self, value: str) -> bool:
+        """``_holds_no_token`` on ``value`` with all ASCII white space removed, and on the
+        credential with the same removed: a token holds no white space, so one broken by it is
+        still found. Removing spaces can only make more texts match, so it fails closed."""
+        unspaced = _WHITE_SPACE.sub("", value)
+        credential = None if self._credential is None else _WHITE_SPACE.sub("", self._credential)
+        if credential and credential in unspaced:
+            return False
+        return not self._host.has_token_shape(unspaced)
 
     def _rate_limit(self, answer: Answer) -> str:
         """For a status the host calls a rate limit, the values of the headers that say when to

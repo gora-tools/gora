@@ -12,6 +12,7 @@
 **Amended:** 2026-11-15 — the adapter sends through the shared bounded request (ADR-006)
 **Amended:** 2026-11-15 — the HTTP client is httpx2 (ADR-005)
 **Amended:** 2026-11-24 — Slack's `error` and `Retry-After` that reflect a token are not shown (ADR-006)
+**Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-006)
 
 ---
 
@@ -55,7 +56,8 @@ bytes counted, a 3xx refused and never followed, no retry, and a cap on a path. 
 - a transport error, a refused answer (a 3xx, an encoded body, a body over the cap, the
   deadline) and a status of 400 or more are `SlackError`s whose message names the operation, the
   status or the refusal, and never `resp.text`. Slack's own text, the `error` field of a JSON
-  body, is shown only when it is printable ASCII of at most 200 characters; for a 429, so is
+  body, is shown only when it is printable ASCII of at most 200 characters, white space shown as
+  one space before that check; for a 429, so is
   `Retry-After`, when it is printable ASCII of at most 64 characters. No other field, header or
   byte of an answer is shown;
 - a 200 whose body is not a JSON object, whose `ok` is not a JSON boolean, or whose `channel` or
