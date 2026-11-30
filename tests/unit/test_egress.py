@@ -748,3 +748,288 @@ def test_the_credential_of_the_first_request_is_in_no_error_of_the_followed_one(
         wire.send()
 
     assert SENT not in str(info.value)
+
+
+# --- retry ------------------------------------------------------------------------------------
+#
+# ``send(..., retry=True)`` sends a GET again after a transient fault, at most ``ATTEMPTS``
+# attempts, ``PAUSES`` between them, within the one deadline (ADR-006). The tests take no real
+# pause: ``_sleep`` and, where the deadline matters, ``_now`` are replaced.
+
+RETRIED = egress.Host("https://host.example", RuntimeError, "message", {}, ())
+
+Step = int | Exception
+
+
+class Script:
+    """A host that answers each request with the next step: a status, or a fault it raises."""
+
+    def __init__(self, *steps: Step) -> None:
+        self.steps = list(steps)
+        self.requests: list[httpx2.Request] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        step = self.steps.pop(0)  # more requests than steps is an IndexError, a red test
+        if isinstance(step, Exception):
+            raise step
+        return httpx2.Response(step, json={"message": "m"} if step >= 400 else {"ok": True})
+
+
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The pauses asked for, none taken."""
+    asked: list[float] = []
+    monkeypatch.setattr(egress, "_sleep", asked.append)
+    return asked
+
+
+def _bounded(handler: Handler, host: egress.Host = RETRIED) -> egress.BoundedRequest:
+    return egress.BoundedRequest(host, headers={}, timeout=5.0, transport=mock_transport(handler))
+
+
+def test_a_read_that_times_out_and_then_answers_is_the_answer_after_one_pause(
+    pauses: list[float],
+) -> None:
+    script = Script(httpx2.ReadTimeout("timed out"), 200)
+
+    answer = _bounded(script).send("GET", "/x", retry=True)
+
+    assert answer.status == 200
+    assert len(script.requests) == 2
+    assert pauses == [1.0]
+
+
+def test_two_503s_and_then_a_200_are_the_answer_after_pauses_of_1_and_2_seconds(
+    pauses: list[float],
+) -> None:
+    script = Script(503, 503, 200)
+
+    answer = _bounded(script).send("GET", "/x", retry=True)
+
+    assert answer.status == 200
+    assert len(script.requests) == 3
+    assert pauses == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_a_502_and_a_504_are_asked_again(status: int, pauses: list[float]) -> None:
+    script = Script(status, 200)
+
+    assert _bounded(script).send("GET", "/x", retry=True).status == 200
+    assert len(script.requests) == 2
+    assert pauses == [1.0]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        httpx2.ConnectTimeout("t"),
+        httpx2.WriteTimeout("t"),
+        httpx2.PoolTimeout("t"),
+        httpx2.ReadError("r"),
+        httpx2.RemoteProtocolError("p"),
+    ],
+    ids=lambda fault: type(fault).__name__,
+)
+def test_every_class_of_transient_transport_error_is_asked_again(
+    fault: Exception, pauses: list[float]
+) -> None:
+    script = Script(fault, 200)
+
+    assert _bounded(script).send("GET", "/x", retry=True).status == 200
+    assert len(script.requests) == 2
+
+
+def test_a_get_that_times_out_three_times_is_an_error_after_3_attempts(
+    pauses: list[float],
+) -> None:
+    script = Script(*[httpx2.ReadTimeout("timed out")] * 3)
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(script).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x failed: ReadTimeout (after 3 attempts)"
+    assert len(script.requests) == 3  # never a fourth: the script would raise IndexError
+    assert pauses == [1.0, 2.0]
+    assert isinstance(info.value.__cause__, httpx2.ReadTimeout)  # the last attempt's, as today
+
+
+def test_a_status_that_keeps_503_is_the_error_of_the_last_attempt_with_the_attempts(
+    pauses: list[float],
+) -> None:
+    script = Script(503, 503, 503)
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(script).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x -> 503: m (after 3 attempts)"
+    assert len(script.requests) == 3
+
+
+@pytest.mark.parametrize("status", [500, 404, 429, 401, 403])
+def test_a_status_that_is_not_502_503_or_504_is_asked_once(
+    status: int, pauses: list[float]
+) -> None:
+    script = Script(status)
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(script).send("GET", "/x", retry=True)
+
+    assert str(info.value) == f"GET /x -> {status}: m"  # today's message, no suffix
+    assert len(script.requests) == 1
+    assert pauses == []
+
+
+def test_a_connect_error_is_one_request_with_todays_message(pauses: list[float]) -> None:
+    """httpx2 raises a refused certificate as a ``ConnectError``: it must stay one attempt."""
+    script = Script(httpx2.ConnectError("certificate verify failed"))
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(script).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x failed: ConnectError"
+    assert len(script.requests) == 1
+    assert pauses == []
+
+
+def test_an_encoded_body_is_one_request_with_todays_message(pauses: list[float]) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, headers={"Content-Encoding": "gzip"}, content=b"x")
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(handler).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x failed: the body is encoded"
+    assert len(requests) == 1
+    assert pauses == []
+
+
+def test_a_body_over_the_cap_is_one_request_with_todays_message(
+    monkeypatch: pytest.MonkeyPatch, pauses: list[float]
+) -> None:
+    monkeypatch.setattr(egress, "MAX_BODY", 10)
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, content=b"x" * 20)
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(handler).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x failed: the body is over the cap of 10 bytes"
+    assert len(requests) == 1
+    assert pauses == []
+
+
+def test_retry_is_for_a_get_alone_and_a_post_with_it_sends_nothing(pauses: list[float]) -> None:
+    script = Script(200)
+
+    with pytest.raises(ValueError, match="only a GET is retried"):
+        _bounded(script).send("POST", "/x", json={"a": 1}, retry=True)
+
+    assert script.requests == []
+
+
+def test_without_retry_a_timeout_is_one_request_and_todays_message(pauses: list[float]) -> None:
+    script = Script(httpx2.ReadTimeout("timed out"))
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(script).send("GET", "/x")
+
+    assert str(info.value) == "GET /x failed: ReadTimeout"
+    assert len(script.requests) == 1
+    assert pauses == []
+
+
+def test_without_retry_a_503_is_one_request(pauses: list[float]) -> None:
+    script = Script(503)
+
+    with pytest.raises(RuntimeError, match=r"GET /x -> 503: m$"):
+        _bounded(script).send("GET", "/x")
+
+    assert len(script.requests) == 1
+    assert pauses == []
+
+
+def test_a_pause_that_would_end_past_the_deadline_is_not_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first attempt times out at once and the second 58 s on: 59 s from the start, a pause
+    of 2 s would end at 61 s, past the deadline of 60 s, so it is not taken and the error names
+    the two attempts made."""
+    clock = Clock(monkeypatch)
+    asked: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        asked.append(seconds)
+        clock.advance(seconds)()
+
+    monkeypatch.setattr(egress, "_sleep", sleep)
+    calls = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            clock.advance(58)()
+        raise httpx2.ReadTimeout("timed out")
+
+    with pytest.raises(RuntimeError) as info:
+        _bounded(handler).send("GET", "/x", retry=True)
+
+    assert str(info.value) == "GET /x failed: ReadTimeout (after 2 attempts)"
+    assert calls == 2
+    assert asked == [1.0]
+
+
+def test_a_redirect_whose_followed_request_answers_503_is_sent_again_from_the_first_host(
+    pauses: list[float],
+) -> None:
+    firsts = 0
+    seconds = 0
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal firsts, seconds
+        seen.append(str(request.url))
+        if request.url.host == "first.example":
+            firsts += 1
+            return httpx2.Response(
+                307, headers={"Location": f"https://storage.example/blobs/SIGNED-{firsts}?sig=1"}
+            )
+        seconds += 1
+        return httpx2.Response(503) if seconds == 1 else httpx2.Response(200, content=b"blob")
+
+    request = egress.BoundedRequest(
+        FIRST, headers={}, timeout=5.0, transport=mock_transport(handler)
+    )
+
+    answer = request.send("GET", "/blobs/x", redirect=STORAGE, retry=True)
+
+    assert answer.body == b"blob"
+    assert seen == [
+        "https://first.example/blobs/x",
+        "https://storage.example/blobs/SIGNED-1?sig=1",
+        "https://first.example/blobs/x",  # the whole request again: a new Location
+        "https://storage.example/blobs/SIGNED-2?sig=1",  # and the new one is the one followed
+    ]
+    assert pauses == [1.0]
+
+
+def test_a_followed_request_that_keeps_failing_is_the_error_with_the_attempts_and_no_location(
+    pauses: list[float],
+) -> None:
+    wire = Wire(_redirecting(), lambda request: httpx2.Response(503))
+
+    with pytest.raises(RefusedError) as info:
+        wire.request.send("GET", "/blobs/x", redirect=STORAGE, retry=True)
+
+    assert str(info.value) == f"{FOLLOWED} -> 503 (after 3 attempts)"
+    assert len(wire.requests) == 6  # three attempts, each the request and its followed request
+    assert pauses == [1.0, 2.0]
+    _hides_the_location(info.value)

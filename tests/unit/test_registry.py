@@ -22,6 +22,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from gora.adapters import egress
 from gora.adapters.ghcr import GhcrRegistry, RegistryError
 from gora.adapters.ghcr.adapter import MAX_REFERRERS
 from gora.adapters.registries import REGISTRIES, check_image, registry
@@ -67,6 +68,7 @@ class Fake:
     def __init__(self) -> None:
         self.requests: list[httpx2.Request] = []
         self.token_status = 200
+        self.fault: Callable[[httpx2.Request], bool] | None = None  # fails one request, once
         self.manifests: dict[str, Answer] = {}
         self.blobs: dict[str, bytes] = {}
         for entry in RECORDED:
@@ -107,6 +109,9 @@ class Fake:
 
     def _answer(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        if self.fault is not None and self.fault(request):
+            self.fault = None  # the first request of its kind fails, and only that one
+            raise httpx2.ReadTimeout("timed out")
         path = request.url.path
         if request.url.host == STORAGE:
             body = self.blobs[path.rpartition("/")[2]]
@@ -461,6 +466,73 @@ def test_a_token_that_is_not_a_bearer_token_is_refused_and_not_shown(token: obje
     assert "not an object with a token that is a Bearer token" in str(info.value)
     if isinstance(token, str) and token:
         assert token not in str(info.value)
+
+
+# --- a read that fails once is asked again ------------------------------------------------------
+
+ARTIFACT_1 = _sha((FIXTURES / "artifact-1.json").read_bytes())
+
+# The five requests of the adapter, each as the test that fails it once names it.
+REQUESTS: dict[str, Callable[[httpx2.Request], bool]] = {
+    "the token": lambda request: request.url.path == "/token",
+    "a manifest by digest": lambda request: request.url.path.endswith(f"/manifests/{INDEX}"),
+    "the fallback index": lambda request: request.url.path.endswith(f"/manifests/{FALLBACK_TAG}"),
+    "an artifact manifest": lambda request: request.url.path.endswith(f"/manifests/{ARTIFACT_1}"),
+    "a blob on the storage host": lambda request: request.url.host == STORAGE,
+}
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+def test_a_read_that_times_out_once_is_asked_again(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one request of ``kind`` that fails, with a ``ReadTimeout``, is sent again, and the read
+    returns the recorded bytes. Calibration: the same read with no fault sends one request fewer
+    of that kind, and takes no pause."""
+    pauses: list[float] = []
+    monkeypatch.setattr(egress, "_sleep", pauses.append)
+    match = REQUESTS[kind]
+    if kind == "a manifest by digest":
+        read: Callable[[GhcrRegistry], object] = lambda reader: reader.manifest(INDEX)  # noqa: E731
+        recorded: object = INDEX_BYTES
+    else:
+        read = lambda reader: reader.bundles(INDEX)  # noqa: E731
+        recorded = (BUNDLE_1, BUNDLE_2)
+    calm = Fake()
+    read(adapter(calm))
+    asked = sum(match(request) for request in calm.requests)
+    assert asked > 0  # the request is one the read makes
+
+    fake = Fake()
+    fake.fault = match
+    assert read(adapter(fake)) == recorded
+
+    assert fake.fault is None  # it fired
+    assert sum(match(request) for request in fake.requests) == asked + 1
+    assert pauses == [1.0]
+
+
+def test_a_read_that_keeps_timing_out_is_an_error_that_names_the_three_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(egress, "_sleep", lambda seconds: None)
+
+    def always(request: httpx2.Request) -> bool:
+        return request.url.path.endswith(f"/manifests/{INDEX}")
+
+    class Stuck(Fake):
+        def _answer(self, request: httpx2.Request) -> httpx2.Response:
+            if always(request):
+                self.requests.append(request)
+                raise httpx2.ReadTimeout("timed out")
+            return super()._answer(request)
+
+    fake = Stuck()
+
+    message = refusal(fake, lambda reader: reader.manifest(INDEX))
+
+    assert message == f"GET /v2/{PATH}/manifests/{INDEX} failed: ReadTimeout (after 3 attempts)"
+    assert sum(always(request) for request in fake.requests) == 3
 
 
 # --- what a caller got wrong, before any request -----------------------------------------------
