@@ -1,9 +1,10 @@
 """The published JSON Schemas of the API's bodies, ``/v1`` (release-model section 11).
 
-The committed schema of ``changes`` is the one generated from its model, byte for byte, written
-the way the release files' schemas are, and it says what the model says: the same fields, all
-required, the grammars' patterns and lengths. The bodies ``gora changes --output json`` produces
-validate against it in ``tests/integration/test_changes.py``.
+The committed schemas of ``changes`` and ``register`` are the ones generated from their models,
+byte for byte, written the way the release files' schemas are, and each says what its model says:
+the same fields, all required, the grammars' patterns and lengths. The bodies ``gora changes
+--output json`` and ``gora register --dry-run --output json`` produce validate against them in
+``tests/integration/test_changes.py`` and ``tests/integration/test_register.py``.
 """
 
 import json
@@ -34,7 +35,7 @@ def committed(kind: str) -> dict[str, Any]:
 
 def test_the_committed_files_are_exactly_the_published_schemas() -> None:
     assert sorted(p.name for p in COMMITTED.iterdir()) == sorted(f for f, _, _ in FILES.values())
-    assert KINDS == ["Changes"]
+    assert KINDS == ["Changes", "Registration"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -62,14 +63,15 @@ def test_it_is_a_valid_draft_2020_12_schema_with_its_id(kind: str) -> None:
     Draft202012Validator.check_schema(published)
 
 
-def test_the_generated_schema_is_the_same_every_time() -> None:
-    assert schema("Changes") == schema("Changes")
-    assert schema_json("Changes") == schema_json("Changes")
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_generated_schema_is_the_same_every_time(kind: str) -> None:
+    assert schema(kind) == schema(kind)
+    assert schema_json(kind) == schema_json(kind)
 
 
 def test_every_definition_and_the_schema_itself_has_a_description_of_its_own() -> None:
-    published = committed("Changes")
-    assert set(published["$defs"]) | {"Changes"} == set(DESCRIPTIONS)
+    named = {name for kind in KINDS for name in (*committed(kind)["$defs"], kind)}
+    assert named == set(DESCRIPTIONS)
     assert len(set(DESCRIPTIONS.values())) == len(DESCRIPTIONS)
 
 
@@ -93,6 +95,33 @@ def test_it_states_what_the_model_states() -> None:
     assert all(d["additionalProperties"] is False for d in defs.values())
 
 
+def test_it_states_what_the_registration_model_states() -> None:
+    """Every field is present: ``level`` and ``registered`` are null, never absent."""
+    published = committed("Registration")
+    assert published["additionalProperties"] is False
+    assert list(published["properties"]) == [
+        "artifact",
+        "commit",
+        "digest",
+        "level",
+        "message",
+        "outcome",
+        "project",
+        "registered",
+        "tag",
+        "version",
+    ]
+    assert sorted(published["required"]) == sorted(published["properties"])
+    properties = published["properties"]
+    assert properties["outcome"]["enum"] == ["create", "present"]
+    assert properties["level"]["anyOf"] == [{"$ref": "#/$defs/BuildLevel"}, {"type": "null"}]
+    assert properties["registered"]["anyOf"] == [
+        {"$ref": "#/$defs/RegisteredCandidate"},
+        {"type": "null"},
+    ]
+    assert published["$defs"]["BuildLevel"]["enum"] == ["SLSA_BUILD_LEVEL_2", "SLSA_BUILD_LEVEL_3"]
+
+
 def _patterns(node: Any) -> list[dict[str, Any]]:
     found = []
     if isinstance(node, dict):
@@ -106,9 +135,12 @@ def _patterns(node: Any) -> list[dict[str, Any]]:
     return found
 
 
-def test_every_published_pattern_and_length_is_a_grammar_s() -> None:
-    published = {(s["pattern"], s["maxLength"]) for s in _patterns(committed("Changes"))}
-    assert len(published) == 4  # calibration: project/source, commit, name, version
+@pytest.mark.parametrize(("kind", "count"), [("Changes", 4), ("Registration", 5)])
+def test_every_published_pattern_and_length_is_a_grammar_s(kind: str, count: int) -> None:
+    published = {(s["pattern"], s["maxLength"]) for s in _patterns(committed(kind))}
+    # Calibration: Changes holds a repository, a commit, a name and a version; Registration those
+    # and a digest.
+    assert len(published) == count
     assert published <= {(g.pattern, g.max_length) for g in GRAMMARS}
 
 
@@ -116,8 +148,10 @@ def test_the_schemas_are_written_to_the_directory_given(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     write(out)
-    assert sorted(p.name for p in out.iterdir()) == ["changes.json"]
-    assert (out / "changes.json").read_text(encoding="utf-8") == schema_json("Changes")
+    assert sorted(p.name for p in out.iterdir()) == ["changes.json", "register.json"]
+    for kind in KINDS:
+        file = FILES[kind][0]
+        assert (out / file).read_text(encoding="utf-8") == schema_json(kind)
 
 
 def test_the_command_that_regenerates_them_writes_what_is_committed(tmp_path: Path) -> None:
@@ -133,4 +167,5 @@ def test_the_command_that_regenerates_them_writes_what_is_committed(tmp_path: Pa
         capture_output=True,
         check=True,
     )
-    assert (out / "changes.json").read_bytes() == (COMMITTED / "changes.json").read_bytes()
+    for file, _, _ in FILES.values():
+        assert (out / file).read_bytes() == (COMMITTED / file).read_bytes()

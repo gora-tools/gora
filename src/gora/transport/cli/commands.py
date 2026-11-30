@@ -1,7 +1,10 @@
-"""The GORA command line: ``gora version`` and ``gora changes``.
+"""The GORA command line: ``gora version``, ``gora changes`` and ``gora register --dry-run``.
 
-The other commands of release-model section 11 are decided, not built. ``gora changes`` is
-built for a project whose code and release files share one repository (``S == R``).
+The other commands of release-model section 11 are decided, not built, and so is the write of
+``gora register``: it is built as its dry run, which computes the registration and writes
+nothing, and ``--dry-run`` is a required option until the write is built. ``gora changes`` and
+``gora register`` are built for a project whose code and release files share one repository
+(``S == R``).
 """
 
 import json
@@ -25,14 +28,19 @@ from typer._click.exceptions import NoSuchOption, UsageError
 from typer.core import TyperCommand, TyperGroup
 
 from gora.adapters.code_hosts import check_repository, code_host
+from gora.adapters.ghcr import RegistryError
 from gora.adapters.git import GitError
 from gora.adapters.github import GitHubError
+from gora.adapters.registries import registry
+from gora.adapters.sigstore import SigstoreVerifier
 from gora.build_info import build_info
 from gora.config.settings import Settings, get_settings
+from gora.domain.evidence.provenance import EvidenceError
 from gora.domain.release.candidates import RefusedError
-from gora.domain.release.identifiers import SOURCE_COMMIT
+from gora.domain.release.identifiers import DIGEST, NAME, SOURCE_COMMIT
 from gora.domain.release_repository.tree import InvalidReleaseTreeError
 from gora.services import changes as service
+from gora.services import registration
 from gora.text import visible
 
 NO_PROJECT = "no project: pass -p/--project, or set GORA_PROJECT"
@@ -315,6 +323,122 @@ def changes_command(
     else:
         for artifact in found.artifacts:
             _print(f"{artifact.name} {artifact.version}")
+
+
+@app.command("register", cls=_Command)
+def register_command(
+    ctx: typer.Context,
+    artifact: Annotated[
+        str,
+        typer.Argument(metavar="ARTIFACT", help="The name of a declared artifact."),
+    ],
+    digest: Annotated[
+        str,
+        typer.Option(
+            metavar="DIGEST",
+            help="The digest of the image index CI built: sha256: and 64 lower-case hex digits.",
+        ),
+    ],
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help=(
+                "Compute the registration and write nothing. Required: the write of "
+                "registration is decided and not built."
+            ),
+        ),
+    ],
+    head: Annotated[
+        str | None,
+        typer.Option(
+            metavar="HEAD",
+            help=(
+                "The head of main to judge at: a full object name the caller has from the code "
+                "host (in CI, the pushed commit). Default: the head of main as the code host "
+                "gives it."
+            ),
+        ),
+    ] = None,
+    output: Annotated[
+        str,
+        typer.Option(
+            metavar="text|json",
+            help="text: the registration, then its tag message; json: the body of the API.",
+        ),
+    ] = Output.TEXT,
+) -> None:
+    """Plan the registration of a build: its version, its rc tag and the tag's message.
+
+    Verifies the evidence of the digest and computes the registration from the clone in the
+    current directory, the code host and the registry. Nothing is fetched and nothing is
+    written: no tag, no journal, no post. Exit 0 for a registration that would be made or is
+    already made, 1 for a refusal.
+    """
+    # ``dry_run`` is required by the parser and read by nothing: no branch of this body is for
+    # a call without it, since click refuses one before the body runs.
+    if output not in set(Output):
+        raise _ShownUsageError(NO_OUTPUT, ctx)
+    # Every value is checked before a setting is read, a request made or a clone opened.
+    if NAME.problem(artifact) is not None:
+        raise _ShownUsageError(f"ARTIFACT {NAME.rule}", ctx)
+    if DIGEST.problem(digest) is not None:
+        raise _ShownUsageError(f"--digest {DIGEST.rule}", ctx)
+    if head is not None and SOURCE_COMMIT.problem(head) is not None:
+        raise _ShownUsageError(f"--head {SOURCE_COMMIT.rule}", ctx)
+    settings = _settings(ctx)
+    given: str | None = ctx.obj
+    if given is None and not settings.project:
+        raise _ShownUsageError(NO_PROJECT, ctx)
+    project = given if given is not None else settings.project
+    try:
+        host = code_host(project, settings)
+    except ValueError as error:
+        # code_host's message is value-free but for a host it has already made visible.
+        raise _ShownUsageError(str(error), ctx) from None
+    try:
+        found = registration.register(
+            project=project,
+            artifact=artifact,
+            digest=digest,
+            head=head,
+            host=host,
+            root=os.getcwd(),
+            git=settings.git,
+            registry=registry,
+            verifier=SigstoreVerifier(),
+        )
+    except InvalidReleaseTreeError as error:
+        for problem in error.problems:
+            _print(str(problem), err=True)
+        raise typer.Exit(1) from None
+    except EvidenceError as error:
+        for path, reason in error.problems:
+            _print(f"{path}: {reason}", err=True)
+        raise typer.Exit(1) from None
+    except (
+        RefusedError,
+        registration.RegistrationError,
+        GitError,
+        GitHubError,
+        RegistryError,
+    ) as error:
+        _print(str(error), err=True)
+        raise typer.Exit(1) from None
+    if output == Output.JSON:
+        # ASCII JSON as it is, as in ``gora changes``.
+        typer.echo(
+            json.dumps(found.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":"))
+        )
+    else:
+        _print(f"{found.artifact} {found.version}")
+        _print(f"tag:     {found.tag} at {found.commit} ({found.outcome})")
+        _print(f"level:   {found.level.value if found.level is not None else 'none'}")
+        _print("message:")
+        # The message is the tag's text as it is; each line is shown indented, so no line of it
+        # can pass for one of the lines above, and ``_print`` escapes what a line holds.
+        for line in found.message.removesuffix("\n").split("\n"):
+            _print(f"  {line}" if line else "")
 
 
 if __name__ == "__main__":

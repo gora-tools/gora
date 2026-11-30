@@ -28,6 +28,7 @@ In order:
    candidate leaves it out (L8, L10, L11 each mean "not a candidate here"); a newest rc tag that
    is not an annotated tag that records its candidate, or whose commit is off the first-parent
    chain of the head, is a refusal naming the artifact, and no older tag is used in its place.
+   ``gora.services.candidacy`` reads the newest registered candidate, as ``gora register`` does.
 
 No write, no journal: the command only reads (ADR-017). A caller's error, a value outside its
 grammar, is a ``ValueError``; the CLI checks every value before it calls.
@@ -37,38 +38,29 @@ import os
 
 from pydantic import BaseModel, ConfigDict
 
-from gora.adapters.git import GitRepository, NotFirstParentError
-from gora.domain.release.candidates import (
-    Declaration,
-    RefusedError,
-    Registered,
-    candidate,
-)
-from gora.domain.release.tags import RecordError, newest_rc_tag, recorded
-from gora.domain.release.versions import Version
+from gora.adapters.git import GitRepository
+from gora.domain.release.candidates import RefusedError
 from gora.domain.release_repository import v1alpha1
 from gora.domain.release_repository.tree import is_layout_path, load_tree
 from gora.domain.release_repository.v1alpha1 import Name, RcVersion, SourceCommit, SourceRepository
+from gora.services.candidacy import (
+    LIGHTWEIGHT,
+    SEPARATE_SHAPE,
+    TAG_OFF_HEAD,
+    CandidacyError,
+    check_first_parent,
+    standing,
+)
 from gora.services.code_host import CodeHost
+
+# The reasons the service gives live in ``candidacy``, which ``gora register`` reads too; they
+# are named here as they always were.
+__all__ = ["LIGHTWEIGHT", "SEPARATE_SHAPE", "TAG_OFF_HEAD"]
 
 BRANCH = "main"
 # The paths of the release files, whose entries are read at the head: the policy, and the
 # declarations, the states and the rejections.
 LAYOUT = ("release-policy.yaml", "artifacts", "state", "rejections")
-
-SEPARATE_SHAPE = (
-    "the source repository is not the release repository: a source other than the project "
-    "is decided and not built (ADR-026 section 9)"
-)
-L1_NOT_FIRST_PARENT = "the commit is not a first-parent commit of the head"
-LIGHTWEIGHT = (
-    "the newest rc tag is lightweight: GORA records a candidate in an annotated tag, and "
-    "uses no older tag in its place"
-)
-TAG_OFF_HEAD = (
-    "the commit of the newest rc tag is not a first-parent commit of the head, and no older tag "
-    "is used in its place"
-)
 
 
 class ChangesError(Exception):
@@ -124,10 +116,7 @@ def changes(
     if head is None:
         head = host.branch_head(BRANCH)
     commit = commit or head
-    try:
-        clone.first_parent(head, after=commit)
-    except NotFirstParentError:
-        raise RefusedError("L1", L1_NOT_FIRST_PARENT) from None
+    check_first_parent(clone, head, commit)
     entries = [
         entry
         for entry in clone.entries(head, LAYOUT)
@@ -156,40 +145,15 @@ def _changed(
     host: CodeHost,
 ) -> ChangedArtifact | None:
     """The artifact with its next version when ``commit`` is its candidate, else None."""
-    spec = model.spec
-    prefix = spec.source.tag_prefix
-    declaration = Declaration(
-        tuple(spec.source.inputs),
-        Version.parse(spec.initial_version),
-        spec.stable,
-        in_release_repository=True,
-    )
-    tag_name = newest_rc_tag(host.tag_names(prefix), artifact=name, tag_prefix=prefix)
-    if tag_name is None:
-        # The first candidate: judged against the commit that declared the artifact.
-        boundary = clone.added_at(head, f"artifacts/{name}/artifact.yaml")
-        history = clone.first_parent(head, after=boundary)
-        newest = None
-        differ = None
-    else:
-        tag = host.tag(tag_name)
-        if tag.message is None:
-            raise ChangesError(f"{name}: {LIGHTWEIGHT}")
-        try:
-            record = recorded(tag_name, tag.message, artifact=name, tag_prefix=prefix)
-        except RecordError as error:
-            raise ChangesError(f"{name}: {error.reason}") from None
-        try:
-            since = clone.first_parent(head, after=tag.commit)
-        except NotFirstParentError:
-            raise ChangesError(f"{name}: {TAG_OFF_HEAD}") from None
-        newest = Registered(tag.commit, record.version)
-        history = (clone.commit(tag.commit), *since)
-        differ = clone.differ(tag.commit, commit)
     try:
-        found = candidate(declaration, history, commit, registered=newest, differ=differ)
+        state = standing(name, model, commit=commit, head=head, clone=clone, host=host)
+    except CandidacyError as error:
+        raise ChangesError(f"{name}: {error}") from None
+    try:
+        found = state.judge(commit)
     except RefusedError:
         return None
+    newest = state.newest
     registered = (
         None
         if newest is None

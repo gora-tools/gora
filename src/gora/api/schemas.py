@@ -7,8 +7,11 @@ held to it by a test. To write them after a model change:
 
     uv run python -m gora.api.schemas contracts/schemas/api/v1
 
-Only ``changes`` is published: the body of ``gora changes --output json``, which the API's
-``GET /v1/projects/{p}/changes`` will serve (the route waits for the server's clones, ADR-006).
+Two bodies are published. ``changes``: the body of ``gora changes --output json``, which the
+API's ``GET /v1/projects/{p}/changes`` will serve (the route waits for the server's clones,
+ADR-006). ``register``: the body of ``gora register --dry-run --output json``, which the API's
+``POST /v1/projects/{p}/artifacts/{a}/candidates`` with ``validate_only`` will serve (ADR-023
+section 4), under the same wait for clones.
 """
 
 import json
@@ -20,12 +23,14 @@ from pydantic import BaseModel
 
 from gora.domain.release_repository.schema import DIALECT, Generator
 from gora.services.changes import Changes
+from gora.services.registration import Registration
 
 SCHEMAS = "https://gora.tools/schemas/api/v1"
 
 # The file each body's schema is published as, its model and its title.
 FILES: dict[str, tuple[str, type[BaseModel], str]] = {
     "Changes": ("changes.json", Changes, "GORA changes, API v1"),
+    "Registration": ("register.json", Registration, "GORA register, API v1"),
 }
 
 # Descriptions for readers of the contract, one per schema and per definition.
@@ -44,6 +49,19 @@ DESCRIPTIONS = {
     "RegisteredCandidate": (
         "The newest registered candidate of an artifact: its rc version and the commit its rc "
         "tag names."
+    ),
+    "Registration": (
+        "The registration of a build, computed and not written: the body of `gora register "
+        "--dry-run --output json`. outcome is create, when the rc tag would be made with this "
+        "message at this commit, or present, when the commit's tag exists and records this "
+        "digest: then tag, version and message are the existing tag's and level is null, since "
+        "no evidence is checked again. level is the lowest build level among the provenances of "
+        "the build. registered is the newest registered candidate of the artifact, the one this "
+        "follows, or the candidate itself for present, and null while there is none. Every "
+        "field is present."
+    ),
+    "BuildLevel": (
+        "The SLSA build level a provenance gives: SLSA_BUILD_LEVEL_2 or SLSA_BUILD_LEVEL_3."
     ),
 }
 
