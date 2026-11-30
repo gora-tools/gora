@@ -14,5 +14,6 @@ network. Verifying a signature and reading a certificate's fields are the adapte
 - ``attestations``: what GORA reads of a verified signature statement and of an SBOM statement,
   and the kind of a statement (ADR-018 section 2, ADR-027 section 6).
 
-``gora.services.evidence`` joins them, and ``gora register --dry-run`` calls it.
+``gora.services.evidence`` joins them, and ``gora register``, with or without ``--dry-run``,
+calls it.
 """

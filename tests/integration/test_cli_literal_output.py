@@ -223,6 +223,11 @@ def test_value_renders_literally(
             ["register", "api", "--digest", DIGEST, "--dry-run", "--head", "{v}"],
             "--head must be a git object name",
         ),
+        # Without ``--dry-run`` the journal is attached first, then the same values are refused
+        # the same way.
+        (["register", "api", "--digest", DIGEST, "{v}"], EXTRA),
+        (["register", "{v}", "--digest", DIGEST], "ARTIFACT must be a lowercase DNS"),
+        (["register", "api", "--digest", DIGEST, "--output", "{v}"], OUTPUT),
     ],
     ids=[
         "extra-argument",
@@ -238,6 +243,9 @@ def test_value_renders_literally(
         "register-artifact",
         "register-digest",
         "register-head",
+        "register-write-extra-argument",
+        "register-write-artifact",
+        "register-write-output",
     ],
 )
 @pytest.mark.parametrize(
@@ -310,6 +318,28 @@ def test_a_source_no_adapter_reads_is_shown_as_the_host_it_names_escaped(
     assert _raw_controls(result.stderr) == [], result.stderr
     host = _shown(value.partition("/")[0])
     assert f"--source: no adapter reads the code host {host}" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    "value", [pytest.param(v, id=k) for k, v in HOSTILE.items() if k not in NOT_ARGV]
+)
+def test_a_journal_location_that_is_refused_is_shown_escaped_once(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``gora register`` attaches the journal before anything else: a relative
+    ``GORA_AUDIT_LOG`` is a usage error whose message names the location, as ``visible`` shows
+    it, once."""
+    monkeypatch.setenv("COLUMNS", "1000")
+    location = f"relative/{value}"
+    monkeypatch.setenv("GORA_AUDIT_LOG", location)
+
+    result = runner.invoke(app, ["register", "api", "--digest", DIGEST])
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert _raw_controls(result.stderr) == [], result.stderr
+    shown = _shown(f"GORA_AUDIT_LOG must be an absolute path, got {location}")
+    assert shown in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize(

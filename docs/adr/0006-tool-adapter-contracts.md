@@ -31,6 +31,7 @@ restored (correction)
 **Amended:** 2026-11-28 — the Sigstore adapter verifies a bundle offline from a pinned root (ADR-005)
 **Amended:** 2026-11-29 — the Sigstore adapter's port is the evidence check's `BundleVerifier`
 **Amended:** 2026-11-29 — `gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`
+**Amended:** 2026-11-30 — registration calls the GitHub writer's `create_tag`, through the port `TagWriter`
 
 ---
 
@@ -104,6 +105,15 @@ object name, a message that is not a non-empty string. The call reads first, thr
 the writer builds from its own repository, token, timeout and transport: `tag_names` under the
 name's tag prefix and an exact match of the name, so that no 404 is read as "absent", and `tag` for
 one that exists.
+
+Registration calls it, and no other command does: `gora register` without `--dry-run` writes the
+rc tag of a candidate through the port `TagWriter`, whose one operation is
+`create_tag(name, commit, message) -> Tag`, owned by its consumer, `gora.services.registration`,
+as `CodeHost` and `Registry` are theirs. `gora.adapters.code_hosts.tag_writer` chooses the writer
+by the host the project's full name begins with, from a read-only mapping whose hosts a test holds
+equal to those of the readers; for `github.com` it is `GitHubAdapter`, given
+`GORA_GITHUB_TOKEN` and the command's audit logger. Registration answers `present` and `created`
+alike as registered, and `refused` as a refusal by L10 that changes nothing (ADR-024 section 1).
 
 - `present`: the tag exists with the same commit and the same message, compared byte for byte (a
   lightweight tag has no message, so it differs). Nothing is written, and the `Tag` read is returned.
@@ -648,9 +658,9 @@ Verifies a Sigstore bundle of the public instance, offline, from a trusted root 
 the evidence check of registration (ADR-018 section 4, ADR-027 section 7). Built in
 `gora.adapters.sigstore` on sigstore-python (ADR-005). Its port is its consumer's, as `Registry`
 and `CodeHost` are: `BundleVerifier`, owned by the evidence check in `gora.services.evidence`.
-`gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`, and the
-registry adapter through `Registry`; it writes nothing, and the write of registration is decided,
-not built.
+`gora register`, with or without `--dry-run`, calls the Sigstore adapter through
+`BundleVerifier`, and the registry adapter through `Registry`; it writes to neither, and writes
+the rc tag through the GitHub writer only once the evidence passes.
 
 Operation: `SigstoreVerifier().verify(bundle, signers=...)`. Input: a bundle's bytes, as the
 registry adapter returns them, and the Sigstore identities the policy names for the role

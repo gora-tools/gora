@@ -32,8 +32,9 @@ missing one is a refusal, and so is a second one, since GORA would have to choos
 
 Every refusal is an ``EvidenceError``, found in full across the candidate where it can be, whose
 problems name the digest in its short form, the kind of evidence and the rule, and never a
-payload's text. The time window of ADR-027 section 7 is not checked here. ``gora register
---dry-run`` calls ``verify_candidate`` (``gora.services.registration``), and writes nothing.
+payload's text. The time window of ADR-027 section 7 is not checked here. ``gora register``,
+with or without ``--dry-run``, calls ``verify_candidate`` (``gora.services.registration``)
+before it computes the rc tag's message, and writes nothing until the evidence passes.
 """
 
 from collections.abc import Sequence

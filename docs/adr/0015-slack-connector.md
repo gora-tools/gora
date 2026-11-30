@@ -1,6 +1,6 @@
 # ADR-015: Slack Connector (notifications & commands)
 
-**Status:** Accepted; the notifier and the adapter are built, no command posts yet (ADR-026 section 16); commands pending
+**Status:** Accepted; the notifier and the adapter are built, no command posts yet (ADR-026 section 16): `gora register` posts nothing, and the first post comes with the first promotion command (step 3 of the Milestone 3 exit, whose item 5 requires it, ADR-009); commands pending
 **Date:** 2026-07-07
 **Amended:** 2026-10-02 — the detail names the image of the digest (ADR-003)
 **Amended:** 2026-10-04 — commands take the CLI's words; approvals on the code host (ADR-023)
@@ -13,6 +13,7 @@
 **Amended:** 2026-11-15 — the HTTP client is httpx2 (ADR-005)
 **Amended:** 2026-11-24 — Slack's `error` and `Retry-After` that reflect a token are not shown (ADR-006)
 **Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-006)
+**Amended:** 2026-11-30 — the post returns with the first promotion command, not with `gora register` (the owner's decision, 2026-11-29)
 
 ---
 

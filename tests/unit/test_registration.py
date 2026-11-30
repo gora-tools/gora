@@ -1,7 +1,9 @@
-"""``gora.services.registration``: the registration of a build, computed and not written
-(release-model section 11; ADR-018 sections 4 and 7, ADR-024 section 1, ADR-026 section 9).
+"""``gora.services.registration``: the registration of a build, computed, and written unless it is
+a dry run (release-model section 11; ADR-018 sections 4 and 7, ADR-024 section 1, ADR-026
+section 9).
 
-The code host, the registry and the verifier are fakes (``tests/registration_fakes.py``); the
+The code host, the registry, the verifier, the writer and the audit logger are fakes
+(``tests/registration_fakes.py``); the
 clone is a real one, read by the real git, on histories built with git's plumbing as
 ``tests/integration/test_changes.py`` builds them (its ``POLICY``, its ``declaration`` and its
 ``Timeline``). The project is ``github.com/acme/mono`` with the artifact ``api``; its history is
@@ -10,7 +12,8 @@ the policy only, ``c5`` ``src/extra.py`` (a ``feat``), ``c6`` the README only (a
 ``c7`` ``src/main.py`` again (a ``fix``).
 
 What these tests are about is what registration does with what it reads: the version it computes,
-the answer it gives for a commit that carries the newest tag, and each refusal. The evidence
+the answer it gives for a commit that carries the newest tag, each refusal, and, with a writer,
+the self-check, the write and its event. The evidence
 check is replaced by ``StubEvidence`` where a test is not about it; the real one runs on the real
 bundles in ``tests/integration/test_register.py`` and ``tests/unit/test_evidence.py``, and here
 against a verifier that refuses every bundle.
@@ -26,7 +29,7 @@ from gora.adapters.git import GitError, GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
 from gora.domain.release.candidates import L10_OLDER, RefusedError
-from gora.domain.release.tags import NO_TRAILER, Tag
+from gora.domain.release.tags import NO_TRAILER, Tag, rc_tag_message
 from gora.domain.release_repository import canonical
 from gora.domain.release_repository.tree import InvalidReleaseTreeError, is_layout_path, load_tree
 from gora.services import registration
@@ -44,7 +47,9 @@ from gora.services.registration import (
     L9_REVISION,
     L10_OTHER_DIGEST,
     L10_TAG_EXISTS,
+    L10_TAG_FOUND,
     NOT_DECLARED,
+    NOT_SELF_RECORDED,
     Registration,
     RegistrationError,
 )
@@ -64,7 +69,9 @@ from tests.registration_fakes import (
     ARM64,
     FakeHost,
     FakeRegistry,
+    FakeWriter,
     Images,
+    Recorder,
     RefusingVerifier,
     StubEvidence,
     index_bytes,
@@ -127,6 +134,8 @@ def go(
     digest: str = DIGEST,
     head: str | None = None,
     verifier: RefusingVerifier | None = None,
+    writer: FakeWriter | None = None,
+    audit: Recorder | None = None,
 ) -> Registration:
     return registration.register(
         project=PROJECT,
@@ -138,6 +147,8 @@ def go(
         git=GIT,
         registry=images,
         verifier=verifier or RefusingVerifier(),
+        writer=writer,
+        audit=audit,
     )
 
 
@@ -538,3 +549,155 @@ def test_an_evidence_error_is_the_answer_and_lists_every_problem(history: Histor
         ]
     assert refused.value.problems == expected
     assert len(str(refused.value).split("\n")) == len(expected)  # one problem to a line
+
+
+# --- 9. the write -----------------------------------------------------------------------------
+
+
+def test_the_write_makes_the_tag_the_plan_names_and_records_the_registration(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    planned = go(history, FakeHost(c[7]), registry_of(c[3]))
+    writer, audit = FakeWriter(), Recorder()
+
+    written = go(history, FakeHost(c[7]), registry_of(c[3]), writer=writer, audit=audit)
+
+    assert planned.outcome == "create"  # calibration: the dry run of the same build
+    assert written == planned.model_copy(update={"outcome": "registered"})
+    assert writer.asked == [(planned.tag, planned.commit, planned.message)]
+    assert [(t.name, t.commit, t.message) for t in writer.made] == writer.asked
+    (event,) = audit.events
+    assert (event["action"], event["actor"]) == ("registration", "cli")
+    assert event["details"] == {
+        "artifact": "api",
+        "version": "0.1.0-rc",
+        "tag": "v0.1.0-rc",
+        "commit": c[3],
+        "digest": DIGEST,
+        "level": "SLSA_BUILD_LEVEL_3",
+        "outcome": "registered",
+    }
+
+
+def test_a_tag_found_made_identically_is_registered_and_writes_nothing_more(
+    history: History, evidence: StubEvidence
+) -> None:
+    """The host's listing did not hold the tag yet, the writer finds it: a run that made it
+    between the two, with this very commit and message (ADR-006, outcome ``present`` of the
+    writer)."""
+    c = history.c
+    planned = go(history, FakeHost(c[7]), registry_of(c[3]))
+    made = Tag(planned.tag, planned.commit, planned.message)
+    writer, audit = FakeWriter([made]), Recorder()
+
+    written = go(history, FakeHost(c[7]), registry_of(c[3]), writer=writer, audit=audit)
+
+    assert written.outcome == "registered" and writer.made == []
+    assert audit.actions == ["registration"]
+
+
+def test_the_newest_candidates_own_commit_is_present_and_calls_no_writer(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    tag = annotated("v0.1.0-rc", c[3], "0.1.0-rc")
+    writer, audit = FakeWriter(), Recorder()
+
+    found = go(history, FakeHost(c[7], [tag]), registry_of(c[3]), writer=writer, audit=audit)
+
+    assert found.outcome == "present"
+    assert writer.asked == [] and audit.events == []
+
+
+def test_a_tag_the_writer_finds_with_another_commit_or_message_is_refused_by_l10(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    planned = go(history, FakeHost(c[7]), registry_of(c[3]))
+    for other in (
+        Tag(planned.tag, c[5], planned.message),
+        Tag(planned.tag, planned.commit, planned.message + "\n"),
+        Tag(planned.tag, planned.commit, None),
+    ):
+        writer, audit = FakeWriter([other]), Recorder()
+
+        with pytest.raises(RefusedError) as refused:
+            go(history, FakeHost(c[7]), registry_of(c[3]), writer=writer, audit=audit)
+
+        assert refusal(refused) == ("L10", L10_TAG_FOUND)
+        assert len(writer.asked) == 1 and writer.made == []
+        assert audit.events == []  # no registration
+
+
+@pytest.mark.parametrize("case", ["no-trailer", "another-digest", "another-version"])
+def test_a_message_that_does_not_record_its_candidate_is_refused_and_never_written(
+    history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The self-check: the message builder is replaced by one whose message would make every
+    later registration and ``gora changes`` refuse the artifact."""
+
+    def builder(*args: object, **given: str) -> str:
+        message = rc_tag_message(*args, **given)  # type: ignore[arg-type]
+        body, _, trailer = message.removesuffix("\n").rpartition("\n")
+        if case == "no-trailer":
+            return body + "\n"
+        if case == "another-digest":
+            return message.replace(f" {given['digest']}\n", f" {OTHER_DIGEST}\n")
+        return f"{body}\n{trailer.replace('0.1.0-rc', '0.1.1-rc')}\n"
+
+    monkeypatch.setattr(registration, "rc_tag_message", builder)
+    writer, audit = FakeWriter(), Recorder()
+
+    with pytest.raises(RegistrationError) as refused:
+        go(history, FakeHost(history.c[7]), registry_of(history.c[3]), writer=writer, audit=audit)
+
+    assert str(refused.value) == f"api: {NOT_SELF_RECORDED}"
+    assert writer.asked == [] and audit.events == []
+
+
+def test_the_self_check_passes_the_message_the_builder_makes(
+    history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Calibration of the case above: the replaced builder, left as the real one, writes."""
+    monkeypatch.setattr(registration, "rc_tag_message", rc_tag_message)
+    writer = FakeWriter()
+
+    found = go(
+        history,
+        FakeHost(history.c[7]),
+        registry_of(history.c[3]),
+        writer=writer,
+        audit=Recorder(),
+    )
+
+    assert found.outcome == "registered" and len(writer.made) == 1
+
+
+def test_a_refusal_of_the_plan_calls_no_writer(history: History, evidence: StubEvidence) -> None:
+    c = history.c
+    writer, audit = FakeWriter(), Recorder()
+    tag = annotated("v0.1.0-rc", c[3], "0.1.0-rc")
+
+    with pytest.raises(RefusedError):
+        go(
+            history,
+            FakeHost(c[7], [tag]),
+            registry_of(c[3], digest=OTHER_DIGEST),
+            digest=OTHER_DIGEST,
+            writer=writer,
+            audit=audit,
+        )
+
+    assert writer.asked == [] and audit.events == []
+
+
+def test_a_writer_without_an_audit_logger_is_the_caller_s_error_before_anything_is_read(
+    history: History, evidence: StubEvidence
+) -> None:
+    host, images, writer = FakeHost(history.c[7]), registry_of(history.c[3]), FakeWriter()
+
+    with pytest.raises(ValueError, match="audit is required"):
+        go(history, host, images, writer=writer)
+
+    assert host.calls == [] and images.asked == [] and writer.asked == []

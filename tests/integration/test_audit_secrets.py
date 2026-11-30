@@ -9,24 +9,38 @@ a command prints when the journal fails): it stops a secret that arrives under a
 name.
 
 Both run the real adapters against fake GitHub and Slack transports, so the events they
-inspect are the ones production writes. Each is shown to fail in the calibration tests at
-the end, and the event types are taken from the source, so a new one cannot be left
+inspect are the ones production writes. The event ``registration`` is sampled by a real run of
+``gora register``: its journal, its actor, its writer factory and the service's self-check, write
+and event are the real ones, and the tag goes through the real GitHub writer on the same fake
+transport. Only the plan, which reads a git clone, is stood in by a registration of outcome
+``create``: a module that runs git is one the image's test stage must run
+(``tests/unit/test_build_pins.py``), and the plan's reads are
+``tests/integration/test_register.py``'s. Each guard is shown to fail in the calibration tests
+at the end, and the event types are taken from the source, so a new one cannot be left
 unsampled.
 """
 
 import ast
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 import gora
+import gora.transport.cli.commands as commands
+from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, attach, resolve_journal
 from gora.config.settings import Settings
+from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.notification import Notification, Span
+from gora.services import registration
+from gora.transport.cli.commands import app
 from tests.audit_fakes import Remote, fail_writes, journal_events
+from tests.integration.test_changes import DIGEST, PROJECT
+from tests.registration_fakes import FakeHost
 
 SECRET_NAME = re.compile(r"token|secret|password|key", re.IGNORECASE)
 
@@ -112,24 +126,69 @@ def journal() -> Iterator[Attached]:
     attached.detach()
 
 
-def run_every_audited_operation(remote: Remote, slack_token: str) -> None:
+# The registration the stood-in plan answers: outcome ``create``, with a message whose trailer
+# records the candidate, so that the service's own self-check passes it.
+COMMIT = "1f" * 20
+PLANNED = registration.Registration(
+    project=PROJECT,
+    artifact="api",
+    digest=DIGEST,
+    commit=COMMIT,
+    version="0.1.0-rc",
+    tag="v0.1.0-rc",
+    outcome="create",
+    level=BuildLevel.L3,
+    message=f"api 0.1.0-rc\n\nGora-candidate: api 0.1.0-rc {DIGEST}\n",
+    registered=None,
+)
+
+
+@pytest.fixture
+def register(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
+    """A real run of ``gora register`` that writes, its plan stood in by ``PLANNED`` and then
+    written by the service's own ``_write`` with the writer and the audit logger the command
+    built. Its journal is a file of its own, so each event reaches the test's journal once,
+    through the handler the test attached. The run returns what the command printed on both
+    streams."""
+
+    def plan(*, writer: registration.TagWriter, audit: AuditLogger, **_: object) -> object:
+        return registration._write(PLANNED, prefix="", writer=writer, audit=audit)
+
+    def run() -> str:
+        monkeypatch.setattr(commands, "code_host", lambda *_, **__: FakeHost(COMMIT))
+        monkeypatch.setattr(registration, "register", plan)
+        monkeypatch.setenv("GORA_GITHUB_TOKEN", GITHUB_SENTINEL)
+        monkeypatch.setenv("GORA_AUDIT_LOG", str(tmp_path / "command" / "audit.jsonl"))
+        monkeypatch.chdir(tmp_path)
+        result = CliRunner().invoke(app, ["-p", PROJECT, "register", "api", "--digest", DIGEST])
+        assert result.exit_code in (0, 3), result.output  # made; 3 when the journal fails
+        return result.stdout + result.stderr
+
+    return run
+
+
+def run_every_audited_operation(
+    remote: Remote, slack_token: str, register: Callable[[], str]
+) -> str:
     """The GitHub adapter's create_branch, commit_file, create_pull_request and create_tag (a
-    tag object and its event), and Slack's post."""
+    tag object and its event), Slack's post, and ``gora register`` (a tag object, its event and
+    the registration). Returns what the command printed."""
     github = remote.github("o/r", GITHUB_SENTINEL)
     github.create_branch("gora/promote-dev", "basesha")
     github.commit_file("state/dev/gora.yaml", "version: 1\n", "gora/promote-dev", "promote")
     github.create_pull_request("gora/promote-dev", "main", "Promote", "body")
     github.create_tag("v1.0.0-rc", "1f" * 20, "gora 1.0.0-rc\n")
     remote.slack(slack_token).post_message("C1", NOTIFICATION)
+    return register()
 
 
 # --- the guards ----------------------------------------------------------------------
 
 
 def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
-    sentinels: dict[str, str], remote: Remote, journal: Attached
+    sentinels: dict[str, str], remote: Remote, journal: Attached, register: Callable[[], str]
 ) -> None:
-    run_every_audited_operation(remote, Settings().slack_bot_token.get_secret_value())
+    run_every_audited_operation(remote, Settings().slack_bot_token.get_secret_value(), register)
 
     assert journal.journal.path is not None  # a file, not the stream
     events = journal_events(journal.journal.path)
@@ -145,6 +204,7 @@ def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
         "github.create_tag_object",
         "github.create_tag",
         "slack.post_message",
+        "registration",
     } <= event_types_in_source()
 
     bad = {str(e["action"]): secret_field_names(e) for e in events if secret_field_names(e)}
@@ -157,10 +217,12 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     journal: Attached,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    register: Callable[[], str],
 ) -> None:
     every = {**sentinels, "the GitHub adapter's token": GITHUB_SENTINEL}
+    slack_token = Settings().slack_bot_token.get_secret_value()
 
-    run_every_audited_operation(remote, Settings().slack_bot_token.get_secret_value())
+    printed = run_every_audited_operation(remote, slack_token, register)
 
     # The sentinels are really in play: the requests the transport received carry them, as the
     # adapters built them, so a leak was possible.
@@ -168,23 +230,24 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     assert f"Bearer {GITHUB_SENTINEL}" in sent
     assert f"Bearer {sentinels['GORA_SLACK_BOT_TOKEN']}" in sent
     assert journal.journal.path is not None  # a file, not the stream
-    assert len(journal_events(journal.journal.path)) == 6
-    assert leaks(every, journal.journal.path.read_bytes()) == []
+    events = journal_events(journal.journal.path)
+    assert len(events) == 9  # six of the adapters, three of the command
+    assert [e["action"] for e in events][-1] == "registration"
+    assert leaks(every, journal.journal.path.read_bytes(), printed.encode()) == []
     assert journal.journal.unrecorded == []
 
-    # The same operations with the journal failing: the events are kept for the command to
-    # print instead.
+    # The same operations with the journal failing: the events are kept, and the command prints
+    # its own after its answer, with exit 3.
     fail_writes(monkeypatch)
     failing = attach(resolve_journal({"GORA_AUDIT_LOG": str(tmp_path / "again" / "audit.jsonl")}))
     try:
-        run_every_audited_operation(
-            Remote(monkeypatch), Settings().slack_bot_token.get_secret_value()
-        )
+        printed = run_every_audited_operation(Remote(monkeypatch), slack_token, register)
         missed = list(failing.journal.unrecorded)
     finally:
         failing.detach()
-    assert len(missed) == 6
-    assert leaks(every, "\n".join(missed).encode()) == []
+    assert len(missed) == 9
+    assert "3 events were not recorded" in printed  # calibration: the command printed them
+    assert leaks(every, "\n".join(missed).encode(), printed.encode()) == []
 
 
 def test_the_secret_variables_are_the_ones_settings_reads() -> None:

@@ -4,11 +4,14 @@ What is held: the host is the part of the full name before its first ``/``, and 
 read-only mapping names the adapter that reads it; a host with no entry is a caller's error,
 named through ``visible``, before any setting is read or request made; the GitHub entry checks
 the full name, reads ``GORA_GITHUB_TOKEN`` and returns the reader, whose one request carries
-that token; the token's value is in no text the settings or an error shows.
+that token; the token's value is in no text the settings or an error shows. Registration's one
+write, ``tag_writer``, is chosen the same way from a mapping with the same hosts, and for
+``github.com`` it is the writer, whose events go to the audit logger it is given.
 """
 
 import inspect
-from typing import NoReturn, cast
+import json
+from typing import Any, NoReturn, cast
 
 import httpx2
 import pytest
@@ -21,11 +24,15 @@ from gora.adapters.code_hosts import (
     MAX_HOST,
     NO_HOST,
     NO_TOKEN,
+    NO_WRITE_TOKEN,
+    TAG_WRITERS,
     check_repository,
     code_host,
+    tag_writer,
 )
-from gora.adapters.github import GitHubReader
+from gora.adapters.github import GitHubAdapter, GitHubReader
 from gora.adapters.github._http import NOT_BEARER, NOT_INSTALLATION
+from gora.audit.logger import AuditLogger
 from gora.config.settings import Settings
 from gora.domain.release.identifiers import SOURCE_REPOSITORY
 from tests.audit_fakes import mock_transport
@@ -257,6 +264,102 @@ def test_a_known_repository_sends_one_request_to_github_with_the_token_of_the_se
 
 def test_the_token_is_unwrapped_in_one_place_of_the_module() -> None:
     assert inspect.getsource(code_hosts).count("get_secret_value()") == 1
+
+
+# --- the writer ----------------------------------------------------------------------------
+
+
+class RecordingAudit(AuditLogger):
+    """An audit logger that keeps the action of every event it records."""
+
+    def __init__(self) -> None:
+        super().__init__("cli")
+        self.actions: list[str] = []
+
+    def record(self, action: str, **details: Any) -> dict[str, Any]:
+        self.actions.append(action)
+        return super().record(action, **details)
+
+
+def test_every_host_with_an_adapter_has_a_writer_and_no_other_has() -> None:
+    """``tag_writer`` checks the name with ``GRAMMARS`` and builds from ``TAG_WRITERS``: a host
+    in one and not the other would be a ``KeyError`` or a writer built without its check."""
+    assert list(TAG_WRITERS) == list(CODE_HOSTS) == list(GRAMMARS) == ["github.com"]
+    with pytest.raises(TypeError):
+        TAG_WRITERS["gitlab.com"] = TAG_WRITERS["github.com"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize("repository", CHECKED)
+def test_tag_writer_refuses_what_check_repository_refuses_before_a_setting_is_read(
+    repository: str,
+) -> None:
+    requests = Requests()
+    with pytest.raises(ValueError) as checked:
+        check_repository(repository)
+
+    with pytest.raises(ValueError) as refused:
+        tag_writer(
+            repository,
+            cast("Settings", Untouched()),
+            audit=RecordingAudit(),
+            transport=mock_transport(requests),
+        )
+
+    assert str(refused.value) == str(checked.value)
+    assert requests.seen == []
+
+
+def test_tag_writer_with_an_empty_token_names_the_setting_and_writes_nothing() -> None:
+    requests = Requests()
+
+    with pytest.raises(ValueError) as refused:
+        tag_writer(
+            REPOSITORY, Settings(), audit=RecordingAudit(), transport=mock_transport(requests)
+        )
+
+    assert str(refused.value) == NO_WRITE_TOKEN and "GORA_GITHUB_TOKEN" in NO_WRITE_TOKEN
+    assert requests.seen == []
+
+
+def test_tag_writer_for_github_is_the_writer_with_the_token_and_the_audit_it_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Building it asks nothing; its write carries the token of the settings, to the repository
+    named, and its events go to the audit logger the caller gave."""
+    seen: list[httpx2.Request] = []
+    commit = "1f" * 20
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        body = json.loads(request.content) if request.content else {}
+        if request.method == "GET":
+            return httpx2.Response(200, json=[])  # no tag under the prefix
+        if request.url.path.endswith("/git/tags"):
+            return httpx2.Response(
+                201,
+                json={
+                    "sha": "7a" * 20,
+                    "tag": body["tag"],
+                    "message": body["message"],
+                    "object": {"type": "commit", "sha": body["object"]},
+                },
+            )
+        return httpx2.Response(
+            201, json={"ref": body["ref"], "object": {"type": "tag", "sha": body["sha"]}}
+        )
+
+    audit = RecordingAudit()
+    writer = tag_writer(
+        REPOSITORY, settings_with_token(monkeypatch), audit=audit, transport=mock_transport(handler)
+    )
+
+    assert seen == []  # building the writer asks nothing
+    assert isinstance(writer, GitHubAdapter)
+    tag = writer.create_tag("v1.0.0-rc", commit, "gora 1.0.0-rc\n")
+    assert (tag.name, tag.commit, tag.message) == ("v1.0.0-rc", commit, "gora 1.0.0-rc\n")
+    assert audit.actions == ["github.create_tag_object", "github.create_tag"]
+    assert {request.headers["authorization"] for request in seen} == {f"Bearer {SENTINEL}"}
+    assert all(r.url.path.startswith("/repos/gora-tools/gora-fixtures/") for r in seen)
 
 
 # --- the token is never shown --------------------------------------------------------------

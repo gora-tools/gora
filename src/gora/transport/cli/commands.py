@@ -1,15 +1,21 @@
-"""The GORA command line: ``gora version``, ``gora changes`` and ``gora register --dry-run``.
+"""The GORA command line: ``gora version``, ``gora changes`` and ``gora register``.
 
-The other commands of release-model section 11 are decided, not built, and so is the write of
-``gora register``: it is built as its dry run, which computes the registration and writes
-nothing, and ``--dry-run`` is a required option until the write is built. ``gora changes`` and
-``gora register`` are built for a project whose code and release files share one repository
-(``S == R``).
+The other commands of release-model section 11 are decided, not built. ``gora register`` writes
+the rc tag of a verified candidate; with ``--dry-run`` it computes the registration and writes
+nothing. It is GORA's first command that writes, and the journal is attached before anything
+else it does (ADR-017, failure policy rule 1): right after the parser, before its own values are
+checked, a setting is read, a request is made or a clone is opened. It is detached when the
+command ends, however it ends. Exit 3 is a registration made whose audit is incomplete (ADR-017,
+failure policy rule 2). The asker, the journal's actor, is the transport's (ADR-023 section 7):
+``cli``, or in GitHub Actions ``github:`` and the login that triggered the run.
+``gora changes`` and ``gora register`` are built for a project whose code and release files
+share one repository (``S == R``).
 """
 
 import json
 import os
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from difflib import get_close_matches
 from enum import StrEnum
@@ -27,12 +33,14 @@ from typer import _click
 from typer._click.exceptions import NoSuchOption, UsageError
 from typer.core import TyperCommand, TyperGroup
 
-from gora.adapters.code_hosts import check_repository, code_host
+from gora.adapters.code_hosts import check_repository, code_host, tag_writer
 from gora.adapters.ghcr import RegistryError
 from gora.adapters.git import GitError
 from gora.adapters.github import GitHubError
 from gora.adapters.registries import registry
 from gora.adapters.sigstore import SigstoreVerifier
+from gora.audit.logger import AuditLogger
+from gora.audit.sink import Attached, JournalPathError, attach, resolve_journal
 from gora.build_info import build_info
 from gora.config.settings import Settings, get_settings
 from gora.domain.evidence.provenance import EvidenceError
@@ -45,6 +53,32 @@ from gora.text import visible
 
 NO_PROJECT = "no project: pass -p/--project, or set GORA_PROJECT"
 NO_OUTPUT = "--output is text or json"
+
+# Who asked, as GitHub Actions gives it (ADR-023 section 7): not a setting of GORA's, but the
+# platform's account of the run, read only inside a run of Actions.
+ACTIONS_VAR = "GITHUB_ACTIONS"
+ACTOR_VAR = "GITHUB_TRIGGERING_ACTOR"
+CLI_ACTOR = "cli"
+# A GitHub login: letters, digits and single inner hyphens, at most 39, then an App's ``[bot]``.
+LOGIN = re.compile(
+    r"(?=[A-Za-z0-9-]{1,39}(?:\[bot\])?\Z)"  # the length, before the suffix
+    r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*(?:\[bot\])?"
+)
+NOT_A_LOGIN = (
+    f"{ACTOR_VAR} is not a GitHub login (letters, digits and single inner hyphens, at most 39, "
+    "and an optional [bot]): the registration does not know who asked, and writes nothing"
+)
+
+
+def actor(environ: Mapping[str, str]) -> str:
+    """The journal's actor: ``cli``, or in GitHub Actions ``github:`` and the login that
+    triggered the run; ``ValueError`` (value-free) for a triggering actor that is no login."""
+    if environ.get(ACTIONS_VAR) != "true":
+        return CLI_ACTOR
+    login = environ.get(ACTOR_VAR, "")
+    if not LOGIN.fullmatch(login):
+        raise ValueError(NOT_A_LOGIN)
+    return f"github:{login}"
 
 
 class _ShownUsageError(UsageError):
@@ -343,12 +377,9 @@ def register_command(
         bool,
         typer.Option(
             "--dry-run",
-            help=(
-                "Compute the registration and write nothing. Required: the write of "
-                "registration is decided and not built."
-            ),
+            help="Compute the registration and write nothing: no tag and no journal.",
         ),
-    ],
+    ] = False,
     head: Annotated[
         str | None,
         typer.Option(
@@ -368,15 +399,50 @@ def register_command(
         ),
     ] = Output.TEXT,
 ) -> None:
-    """Plan the registration of a build: its version, its rc tag and the tag's message.
+    """Register a build: verify its evidence, compute its version, and write its rc tag.
 
     Verifies the evidence of the digest and computes the registration from the clone in the
-    current directory, the code host and the registry. Nothing is fetched and nothing is
-    written: no tag, no journal, no post. Exit 0 for a registration that would be made or is
-    already made, 1 for a refusal.
+    current directory, the code host and the registry, then writes the rc tag on the commit
+    with its message, through the code host, and records it in the audit journal. With
+    --dry-run nothing is written: no tag and no journal. Nothing is fetched. Exit 0 for a
+    registration made, already made or, with --dry-run, that would be made; 1 for a refusal or
+    a failure, nothing written; 2 for a usage error; 3 for a registration made whose events the
+    journal could not all record, each printed on standard error.
     """
-    # ``dry_run`` is required by the parser and read by nothing: no branch of this body is for
-    # a call without it, since click refuses one before the body runs.
+    # The journal first (ADR-017, failure policy rule 1): before a value is checked, a setting
+    # read, a request made or a clone opened. A dry run writes nothing and attaches none.
+    journal = None if dry_run else _attach_journal(ctx)
+    try:
+        _register(ctx, artifact=artifact, digest=digest, head=head, output=output, journal=journal)
+    finally:
+        if journal is not None:
+            journal.detach()
+
+
+def _attach_journal(ctx: typer.Context) -> Attached:
+    """The journal attached to ``gora.audit``: a location the environment gives wrongly is a
+    usage error, one that cannot be opened, or a stream that is not usable, is exit 1."""
+    try:
+        target = resolve_journal(os.environ)
+    except JournalPathError as error:
+        raise _ShownUsageError(visible(str(error)), ctx) from None
+    try:
+        return attach(target)
+    except OSError as error:
+        _print(f"the audit journal cannot be used, and nothing is written: {error}", err=True)
+        raise typer.Exit(1) from None
+
+
+def _register(
+    ctx: typer.Context,
+    *,
+    artifact: str,
+    digest: str,
+    head: str | None,
+    output: str,
+    journal: Attached | None,
+) -> None:
+    """The registration, with the journal attached unless it is a dry run (``journal`` None)."""
     if output not in set(Output):
         raise _ShownUsageError(NO_OUTPUT, ctx)
     # Every value is checked before a setting is read, a request made or a clone opened.
@@ -391,10 +457,18 @@ def register_command(
     if given is None and not settings.project:
         raise _ShownUsageError(NO_PROJECT, ctx)
     project = given if given is not None else settings.project
+    audit = None
+    if journal is not None:
+        try:
+            audit = AuditLogger(actor(os.environ))
+        except ValueError as error:
+            _print(str(error), err=True)
+            raise typer.Exit(1) from None
     try:
         host = code_host(project, settings)
+        writer = None if audit is None else tag_writer(project, settings, audit=audit)
     except ValueError as error:
-        # code_host's message is value-free but for a host it has already made visible.
+        # The factories' messages are value-free but for a host they have already made visible.
         raise _ShownUsageError(str(error), ctx) from None
     try:
         found = registration.register(
@@ -407,14 +481,18 @@ def register_command(
             git=settings.git,
             registry=registry,
             verifier=SigstoreVerifier(),
+            writer=writer,
+            audit=audit,
         )
     except InvalidReleaseTreeError as error:
         for problem in error.problems:
             _print(str(problem), err=True)
+        _report_unrecorded(journal, completed=False)
         raise typer.Exit(1) from None
     except EvidenceError as error:
         for path, reason in error.problems:
             _print(f"{path}: {reason}", err=True)
+        _report_unrecorded(journal, completed=False)
         raise typer.Exit(1) from None
     except (
         RefusedError,
@@ -424,7 +502,35 @@ def register_command(
         RegistryError,
     ) as error:
         _print(str(error), err=True)
+        _report_unrecorded(journal, completed=False)
         raise typer.Exit(1) from None
+    _show(found, output)
+    # ADR-017, failure policy rule 2: the registration is made, and its answer is printed as on
+    # exit 0; the events the journal missed follow it on standard error, and the exit is 3.
+    if journal is not None and journal.journal.unrecorded:
+        _report_unrecorded(journal, completed=True)
+        raise typer.Exit(3)
+
+
+def _report_unrecorded(journal: Attached | None, *, completed: bool) -> None:
+    """The events the journal could not record, after a statement of whether the registration
+    completed (ADR-017, failure policy rules 2 and 3): one JSON line each, in order."""
+    if journal is None or not journal.journal.unrecorded:
+        return
+    missed = journal.journal.unrecorded
+    state = "completed" if completed else "did not complete"
+    _print(
+        f"the registration {state}; {len(missed)} events were not recorded in the audit journal",
+        err=True,
+    )
+    for line in missed:
+        # An event is printable ASCII as AuditLogger writes it; ``visible`` would double each
+        # backslash of its JSON, so it is applied only to a line that is not.
+        typer.echo(line if line.isascii() and line.isprintable() else visible(line), err=True)
+
+
+def _show(found: registration.Registration, output: str) -> None:
+    """The answer on standard output: the API's body, or the registration and its message."""
     if output == Output.JSON:
         # ASCII JSON as it is, as in ``gora changes``.
         typer.echo(
