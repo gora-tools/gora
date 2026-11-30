@@ -4,10 +4,11 @@ What is held: the commits are grouped as breaking changes, features, fixes and o
 that order, each group in the order the commits are given; a breaking commit is listed only
 among the breaking changes, whatever its type; a subject that is not a Conventional Commit is
 listed among the other changes as it is; a group with no commit is left out. Each line is
-``- ``, the description, the scope in parentheses when there is one, and the first 12
-hexadecimal digits of the commit. No line begins with ``#`` and none ends with white space, so
-the text is the same after git's cleanup of a message (``test_tag_message_against_git``). A
-NUL or a lone surrogate, which no message of a tag can hold, is written as U+FFFD.
+``- ``, the scope and ``: `` when there is one, the description, and the first 12
+hexadecimal digits of the commit (``- <scope>: <description> <12 hex>``). No line begins with
+``#`` and none ends with white space, so the text is the same after git's cleanup of a message
+(``test_tag_message_against_git``). A NUL or a lone surrogate, which no message of a tag can
+hold, is written as U+FFFD.
 
 Expectations are written out literally, never derived from the code under test. ``c(n)`` is
 the object name whose 40 digits are all the hexadecimal digit ``n``.
@@ -43,7 +44,7 @@ def commit(n: int, message: str) -> Commit:
             "- drop v1 endpoints 333333333333\n"
             "\n"
             "Features:\n"
-            "- add retry (api) 111111111111\n"
+            "- api: add retry 111111111111\n"
             "\n"
             "Fixes:\n"
             "- handle empty input 222222222222\n"
@@ -55,7 +56,7 @@ def commit(n: int, message: str) -> Commit:
         ),
         pytest.param(
             [commit(1, "fix: a"), commit(2, "fix(cli): b")],
-            "Fixes:\n- a 111111111111\n- b (cli) 222222222222\n",
+            "Fixes:\n- a 111111111111\n- cli: b 222222222222\n",
             id="empty-groups-left-out",
         ),
         pytest.param(
@@ -74,11 +75,7 @@ def commit(n: int, message: str) -> Commit:
         ),
         pytest.param(
             [commit(1, "FIX: upper case type"), commit(2, "Feat(Api): mixed case")],
-            "Features:\n"
-            "- mixed case (Api) 222222222222\n"
-            "\n"
-            "Fixes:\n"
-            "- upper case type 111111111111\n",
+            "Features:\n- Api: mixed case 222222222222\n\nFixes:\n- upper case type 111111111111\n",
             id="type-in-any-case",
         ),
         pytest.param(
@@ -128,8 +125,22 @@ def commit(n: int, message: str) -> Commit:
         ),
         pytest.param(
             [commit(1, "x\x00y"), commit(2, "fix(\udcff): z\udcff\nbody\x00")],
-            "Fixes:\n- z\ufffd (\ufffd) 222222222222\n\nOther changes:\n- x\ufffdy 111111111111\n",
+            "Fixes:\n- \ufffd: z\ufffd 222222222222\n\nOther changes:\n- x\ufffdy 111111111111\n",
             id="not-text",
+        ),
+        pytest.param(
+            [
+                commit(1, "fix(db): scoped"),
+                commit(2, "fix: unscoped"),
+                commit(3, "Tidy the scope (db) up"),
+            ],
+            "Fixes:\n"
+            "- db: scoped 111111111111\n"
+            "- unscoped 222222222222\n"
+            "\n"
+            "Other changes:\n"
+            "- Tidy the scope (db) up 333333333333\n",
+            id="scope-first-only-when-there-is-one",
         ),
         pytest.param([], "", id="no-commit"),
     ],

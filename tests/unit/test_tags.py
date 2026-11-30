@@ -90,7 +90,7 @@ LATER_MESSAGE = (
     "- y 444444444444\n"
     "\n"
     "Features:\n"
-    "- add retry (api) 222222222222\n"
+    "- api: add retry 222222222222\n"
     "\n"
     "Fixes:\n"
     "- handle empty input 333333333333\n"

@@ -13,6 +13,7 @@
 **Amended:** 2026-11-27 — a statement cosign wrote is a fixture (ADR-018)
 **Amended:** 2026-11-27 — GHCR does not serve the referrers API (ADR-018)
 **Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
+**Amended:** 2026-11-29 — a change log line puts the scope first (correction)
 
 ---
 
@@ -235,8 +236,9 @@ is itself a check with a pass or a fail.
   inputs: the same commits that compute a version (ADR-024 section 1). No external tool and no
   second configuration (ADR-022 section 5).
 - **Its form.** Grouped in this order: breaking changes, features, fixes, then every other type,
-  each group in first-parent order. Each line is the commit's description, its scope in
-  parentheses when it has one, and the first 12 hexadecimal digits of the commit. A subject that
+  each group in first-parent order. Each line puts the scope first: `- <scope>: <description>
+  <12 hex>`, the commit's scope and `: ` when it has one, then its description, then the first
+  12 hexadecimal digits of the commit; with no scope, `- <description> <12 hex>`. A subject that
   is not a Conventional Commit goes to the last group as it is. Plain text that reads as Markdown.
   No author: nothing in Git names a person.
 - **Written once, into the tag.** The message of the annotated tag `vX.Y.Z-rc` already names the
