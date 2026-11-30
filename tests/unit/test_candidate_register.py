@@ -408,7 +408,7 @@ COMMAND_STEP = "      - name: Register the digest that was built\n"
 JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n"
 LIMIT = "    timeout-minutes: 10\n"
 AUDIT_LINE = f'          {AUDIT_LOG}: "-"\n'
-GROUP_LINE = "    concurrency: {group: register-gora, cancel-in-progress: false}\n"
+GROUP_LINE = "    concurrency:\n      group: register-gora\n      cancel-in-progress: false\n"
 OTHER_ACTION = "actions/some-other-action@0123456789abcdef0123456789abcdef01234567 # v1.0.0"
 TOKEN_PIN = re.compile(rf"{re.escape(TOKEN_ACTION)}[0-9a-f]{{40}} # v[\w.]+")
 
@@ -467,12 +467,12 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     ("no-group", _in_job(GROUP_LINE, ""), ["concurrency"]),
     (
         "another-group",
-        _in_job("group: register-gora,", "group: candidate-build,"),
+        _in_job("      group: register-gora\n", "      group: candidate-build\n"),
         ["concurrency"],
     ),
     (
         "the-group-cancels-a-registration",
-        _in_job("cancel-in-progress: false}", "cancel-in-progress: true}"),
+        _in_job("      cancel-in-progress: false\n", "      cancel-in-progress: true\n"),
         ["concurrency"],
     ),
     # the source of the token
