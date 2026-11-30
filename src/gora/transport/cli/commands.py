@@ -1,13 +1,14 @@
 """The GORA command line: ``gora version``, ``gora changes`` and ``gora register``.
 
 The other commands of release-model section 11 are decided, not built. ``gora register`` writes
-the rc tag of a verified candidate; with ``--dry-run`` it computes the registration and writes
-nothing. It is GORA's first command that writes, and the journal is attached before anything
-else it does (ADR-017, failure policy rule 1): right after the parser, before its own values are
-checked, a setting is read, a request is made or a clone is opened. It is detached when the
-command ends, however it ends. Exit 3 is a registration made whose audit is incomplete (ADR-017,
-failure policy rule 2). The asker, the journal's actor, is the transport's (ADR-023 section 7):
-``cli``, or in GitHub Actions ``github:`` and the login that triggered the run.
+the rc tag of a verified candidate, then its registry tag; with ``--dry-run`` it computes the
+registration and writes nothing. It is GORA's first command that writes, and the journal is
+attached before anything else it does (ADR-017, failure policy rule 1): right after the parser,
+before its own values are checked, a setting is read, a request is made or a clone is opened. It
+is detached when the command ends, however it ends. Exit 3 is a registration made whose audit is
+incomplete (ADR-017, failure policy rule 2). The asker, the journal's actor, is the transport's
+(ADR-023 section 7): ``cli``, or in GitHub Actions ``github:`` and the login that triggered the
+run.
 ``gora changes`` and ``gora register`` are built for a project whose code and release files
 share one repository (``S == R``).
 """
@@ -37,7 +38,7 @@ from gora.adapters.code_hosts import check_repository, code_host, tag_writer
 from gora.adapters.ghcr import RegistryError
 from gora.adapters.git import GitError
 from gora.adapters.github import GitHubError
-from gora.adapters.registries import registry
+from gora.adapters.registries import registry, registry_tagger
 from gora.adapters.sigstore import SigstoreVerifier
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, JournalPathError, attach, resolve_journal
@@ -399,15 +400,17 @@ def register_command(
         ),
     ] = Output.TEXT,
 ) -> None:
-    """Register a build: verify its evidence, compute its version, and write its rc tag.
+    """Register a build: verify its evidence, compute its version, and write its tags.
 
     Verifies the evidence of the digest and computes the registration from the clone in the
     current directory, the code host and the registry, then writes the rc tag on the commit
-    with its message, through the code host, and records it in the audit journal. With
-    --dry-run nothing is written: no tag and no journal. Nothing is fetched. Exit 0 for a
-    registration made, already made or, with --dry-run, that would be made; 1 for a refusal or
-    a failure, nothing written; 2 for a usage error; 3 for a registration made whose events the
-    journal could not all record, each printed on standard error.
+    with its message, through the code host, records it in the audit journal, and adds the
+    registry tag of the version to the digest, with GORA_REGISTRY_TOKEN. With --dry-run nothing
+    is written: no tag and no journal. Nothing is fetched. Exit 0 for a registration made,
+    already made or, with --dry-run, that would be made; 1 for a refusal or a failure, nothing
+    written, or a failure after the rc tag, which says so; 2 for a usage error; 3 for a
+    registration made whose events the journal could not all record, each printed on standard
+    error.
     """
     # The journal first (ADR-017, failure policy rule 1): before a value is checked, a setting
     # read, a request made or a clone opened. A dry run writes nothing and attaches none.
@@ -467,6 +470,7 @@ def _register(
     try:
         host = code_host(project, settings)
         writer = None if audit is None else tag_writer(project, settings, audit=audit)
+        tagger = None if audit is None else registry_tagger(settings, audit=audit)
     except ValueError as error:
         # The factories' messages are value-free but for a host they have already made visible.
         raise _ShownUsageError(str(error), ctx) from None
@@ -483,6 +487,7 @@ def _register(
             verifier=SigstoreVerifier(),
             writer=writer,
             audit=audit,
+            tagger=tagger,
         )
     except InvalidReleaseTreeError as error:
         for problem in error.problems:
@@ -493,6 +498,11 @@ def _register(
         for path, reason in error.problems:
             _print(f"{path}: {reason}", err=True)
         _report_unrecorded(journal, completed=False)
+        raise typer.Exit(1) from None
+    except registration.RegistryTagError as error:
+        # The rc tag is made and the registry tag is not: never "did not complete".
+        _print(str(error), err=True)
+        _report_unrecorded(journal, completed=False, rc_tag_made=True)
         raise typer.Exit(1) from None
     except (
         RefusedError,
@@ -512,15 +522,23 @@ def _register(
         raise typer.Exit(3)
 
 
-def _report_unrecorded(journal: Attached | None, *, completed: bool) -> None:
+def _report_unrecorded(
+    journal: Attached | None, *, completed: bool, rc_tag_made: bool = False
+) -> None:
     """The events the journal could not record, after a statement of whether the registration
-    completed (ADR-017, failure policy rules 2 and 3): one JSON line each, in order."""
+    completed (ADR-017, failure policy rules 2 and 3), or, when it stopped after the rc tag,
+    that the rc tag is made and the registry tag is not: one JSON line each, in order."""
     if journal is None or not journal.journal.unrecorded:
         return
     missed = journal.journal.unrecorded
-    state = "completed" if completed else "did not complete"
+    if rc_tag_made:
+        state = "the rc tag is made and the registry tag is not"
+    elif completed:
+        state = "the registration completed"
+    else:
+        state = "the registration did not complete"
     _print(
-        f"the registration {state}; {len(missed)} events were not recorded in the audit journal",
+        f"{state}; {len(missed)} events were not recorded in the audit journal",
         err=True,
     )
     for line in missed:

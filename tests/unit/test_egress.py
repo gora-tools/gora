@@ -17,7 +17,7 @@ import httpx2
 import pytest
 
 from gora.adapters import egress
-from gora.adapters.ghcr import GhcrRegistry
+from gora.adapters.ghcr import GhcrRegistry, GhcrTagger
 from gora.adapters.ghcr.adapter import _GHCR, _GHCR_TOKEN
 from gora.adapters.github import GitHubAdapter, GitHubError, GitHubReader
 from gora.adapters.github._http import _GITHUB, HttpCore
@@ -180,7 +180,9 @@ def test_a_transport_the_caller_gives_is_the_one_used_and_no_context_is_built(
     assert client.get("https://api.github.com/x").json() == {"seen": True}
 
 
-@pytest.mark.parametrize("cls", [HttpCore, GitHubReader, GitHubAdapter, SlackAdapter, GhcrRegistry])
+@pytest.mark.parametrize(
+    "cls", [HttpCore, GitHubReader, GitHubAdapter, SlackAdapter, GhcrRegistry, GhcrTagger]
+)
 def test_an_adapter_takes_a_transport_for_a_test_and_it_defaults_to_none(
     cls: type[object],
 ) -> None:
@@ -933,6 +935,84 @@ def test_retry_is_for_a_get_alone_and_a_post_with_it_sends_nothing(pauses: list[
         _bounded(script).send("POST", "/x", json={"a": 1}, retry=True)
 
     assert script.requests == []
+
+
+# --- a body of bytes ----------------------------------------------------------------------------
+#
+# ``content`` and ``content_type``: bytes of a type the caller names, the registry tagger's
+# manifest, sent as they are, exclusive of ``json``, and bounded as every request is.
+
+MANIFEST = b'{"mediaType": "application/vnd.oci.image.index.v1+json"}'
+INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
+
+
+def test_content_and_its_type_are_sent_as_they_are_given(pauses: list[float]) -> None:
+    script = Script(201)
+
+    answer = _bounded(script).send("PUT", "/x", content=MANIFEST, content_type=INDEX_TYPE)
+
+    (request,) = script.requests
+    assert answer.status == 201
+    assert request.content == MANIFEST
+    assert request.headers["content-type"] == INDEX_TYPE
+    assert request.headers["accept-encoding"] == "identity"  # the request's own header, kept
+
+
+@pytest.mark.parametrize(
+    ("given", "words"),
+    [
+        ({"json": {"a": 1}, "content": MANIFEST}, "json or content, never both"),
+        ({"json": {"a": 1}, "content": MANIFEST, "content_type": INDEX_TYPE}, "never both"),
+        ({"content_type": INDEX_TYPE}, "a content type is given only with content"),
+        ({"json": {"a": 1}, "content_type": INDEX_TYPE}, "only with content"),
+    ],
+    ids=["json-and-content", "json-content-and-type", "type-alone", "json-and-type"],
+)
+def test_a_body_given_two_ways_or_a_type_with_no_bytes_sends_nothing(
+    given: dict[str, Any], words: str
+) -> None:
+    script = Script(200)
+
+    with pytest.raises(ValueError, match=words):
+        _bounded(script).send("PUT", "/x", **given)
+
+    assert script.requests == []
+
+
+def test_a_request_with_content_is_bounded_as_every_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cap on the answer's body, the refused redirect, the deadline and the message rules
+    hold for a request with ``content``."""
+    monkeypatch.setattr(egress, "MAX_BODY", 1000)
+
+    def over(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(201, stream=Chunks([b" " * 600, b" " * 600]))
+
+    def redirect(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(307, headers={"Location": "https://host.example/y"})
+
+    def reflects(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json={"message": chr(27) + "[31mred"})  # an escape hides it
+
+    clock = Clock(monkeypatch)
+
+    def late(request: httpx2.Request) -> httpx2.Response:
+        clock.advance(61)()
+        return httpx2.Response(201, content=b"late")
+
+    errors = []
+    for handler in (over, redirect, reflects, late):
+        with pytest.raises(RuntimeError) as info:
+            _bounded(handler).send("PUT", "/x", content=MANIFEST, content_type=INDEX_TYPE)
+        errors.append(str(info.value))
+
+    assert errors == [
+        "PUT /x failed: the body is over the cap of 1000 bytes",
+        "PUT /x failed: the host answered a redirect (307); no redirect is followed",
+        "PUT /x -> 400",
+        f"PUT /x failed: no complete answer within {egress.DEADLINE:g} s",
+    ]
 
 
 def test_without_retry_a_timeout_is_one_request_and_todays_message(pauses: list[float]) -> None:

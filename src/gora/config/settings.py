@@ -25,8 +25,11 @@ class Settings(BaseSettings):
 
     # Slack (ADR-015) — optional; disabled unless GORA_SLACK_ENABLED=true
     slack_enabled: bool = False
-    # The four secrets are SecretStr: their values are not in the text of the settings.
+    # The five secrets are SecretStr: their values are not in the text of the settings.
     github_token: SecretStr = SecretStr("")  # the token of GORA's reads on GitHub
+    # The token of the registry tag `gora register` writes on ghcr.io: an installation token
+    # (ghs_), in CI the run's GITHUB_TOKEN with packages: write (ADR-022 section 14).
+    registry_token: SecretStr = SecretStr("")
     slack_bot_token: SecretStr = SecretStr("")  # xoxb-… (post messages + commands)
     slack_app_token: SecretStr = SecretStr("")  # xapp-… (Socket Mode, incoming — later)
     slack_signing_secret: SecretStr = SecretStr("")  # verify HTTP-mode requests

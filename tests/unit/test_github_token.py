@@ -1,7 +1,9 @@
 """GORA takes only an installation token, in the form of a Bearer token (L22, ADR-006).
 
-``HttpCore``, the one place that sends a GitHub token, for the reader and the writer, refuses
-with a ``ValueError``, before any client is built and in this order:
+``HttpCore``, which sends a GitHub token for the reader and the writer, and the GHCR tagger
+(``GhcrTagger``, the second sender, which exchanges the token for the registry's own), both
+through one rule, ``check_token``, refuse with a ``ValueError``, before any client is built and
+in this order (the tagger's own cases are ``tests/unit/test_registry.py``'s):
 
 1. a token that is not a ``b64token`` (RFC 6750 section 2.1: letters, digits and ``- . _ ~ + /``,
    then ``=`` only at the end). A header value of RFC 9110 admits a space and a tab inside it,

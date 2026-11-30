@@ -60,6 +60,7 @@ not from a default location. A secret is set by whoever starts the process, neve
 | `GORA_GITHUB_ORG` | GitHub organisation (declared; no command reads it yet) | `gora-tools` |
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
 | `GORA_GITHUB_TOKEN` | An installation token of a GitHub App (`ghs_`), in CI GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub (`gora changes`, `gora register`), and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one; a token of a user account is refused; a secret, never printed | unset |
+| `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
 | `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (no command posts one yet) | `false` |
 | `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (no command reads it yet) | unset |
 | `GORA_SLACK_CHANNEL` | Channel id notifications are posted to (no command reads it yet) | unset |
@@ -86,6 +87,11 @@ that makes the App's token, in each of the two jobs, and tests of the file hold 
 exists only in CI, so the jobs run only on `main`, `changes` on every push since the merge of
 #184. In a workflow the project is a literal, `GORA_PROJECT: github.com/<owner>/<name>`:
 `${{ github.repository }}` has no host and keeps the host's case.
+`gora register` without `--dry-run` also needs `GORA_REGISTRY_TOKEN` for the registry tag it
+adds to the digest: a registry write is made with the pipeline token of the release repository
+(L22), which `candidate.yml` sets from `${{ github.token }}` in the env of the step that runs
+`gora register` alone; an empty one, or a token of a user account, is a usage error before
+anything is read.
 
 Who asked is the transport's, not a setting (ADR-023 section 7): the journal's actor is `cli`,
 or, when `GITHUB_ACTIONS` is `true`, `github:` and the login in `GITHUB_TRIGGERING_ACTOR`, which

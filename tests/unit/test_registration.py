@@ -2,8 +2,9 @@
 a dry run (release-model section 11; ADR-018 sections 4 and 7, ADR-024 section 1, ADR-026
 section 9).
 
-The code host, the registry, the verifier, the writer and the audit logger are fakes
-(``tests/registration_fakes.py``); the
+The code host, the registry, the verifier, the writer, the registry tagger and the audit logger
+are fakes (``tests/registration_fakes.py``), and where the tagger's own events matter the real
+GHCR tagger runs on a fake GHCR (``tests/unit/test_registry.py``); the
 clone is a real one, read by the real git, on histories built with git's plumbing as
 ``tests/integration/test_changes.py`` builds them (its ``POLICY``, its ``declaration`` and its
 ``Timeline``). The project is ``github.com/acme/mono`` with the artifact ``api``; its history is
@@ -13,18 +14,20 @@ the policy only, ``c5`` ``src/extra.py`` (a ``feat``), ``c6`` the README only (a
 
 What these tests are about is what registration does with what it reads: the version it computes,
 the answer it gives for a commit that carries the newest tag, each refusal, and, with a writer,
-the self-check, the write and its event. The evidence
+the self-check, the write and its event, then the registry tag. The evidence
 check is replaced by ``StubEvidence`` where a test is not about it; the real one runs on the real
 bundles in ``tests/integration/test_register.py`` and ``tests/unit/test_evidence.py``, and here
 against a verifier that refuses every bundle.
 """
 
+import hashlib
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from gora.adapters.ghcr import RegistryError
+from gora.adapters.ghcr import GhcrTagger, RegistryError
 from gora.adapters.git import GitError, GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
@@ -50,9 +53,12 @@ from gora.services.registration import (
     L10_TAG_FOUND,
     NOT_DECLARED,
     NOT_SELF_RECORDED,
+    WRITER_AND_TAGGER,
     Registration,
     RegistrationError,
+    RegistryTagError,
 )
+from gora.services.registry import TAG_MOVED, RegistryTagger
 from tests.integration.test_changes import (
     DIGEST,
     POLICY,
@@ -69,6 +75,7 @@ from tests.registration_fakes import (
     ARM64,
     FakeHost,
     FakeRegistry,
+    FakeTagger,
     FakeWriter,
     Images,
     Recorder,
@@ -76,6 +83,7 @@ from tests.registration_fakes import (
     StubEvidence,
     index_bytes,
 )
+from tests.unit.test_registry import TAGGER_SENTINEL, Ghcr
 from tests.unit.test_release_keys import ED25519
 
 OTHER_DIGEST = "sha256:" + "ef" * 32
@@ -136,7 +144,11 @@ def go(
     verifier: RefusingVerifier | None = None,
     writer: FakeWriter | None = None,
     audit: Recorder | None = None,
+    tagger: Callable[[str], RegistryTagger] | None = None,
 ) -> Registration:
+    """A registration; one that writes is given a ``FakeTagger`` unless ``tagger`` is given."""
+    if writer is not None and tagger is None:
+        tagger = FakeTagger()
     return registration.register(
         project=PROJECT,
         artifact=artifact,
@@ -149,6 +161,7 @@ def go(
         verifier=verifier or RefusingVerifier(),
         writer=writer,
         audit=audit,
+        tagger=tagger,
     )
 
 
@@ -701,3 +714,173 @@ def test_a_writer_without_an_audit_logger_is_the_caller_s_error_before_anything_
         go(history, host, images, writer=writer)
 
     assert host.calls == [] and images.asked == [] and writer.asked == []
+
+
+# --- 10. the registry tag ---------------------------------------------------------------------
+
+
+def test_the_registry_tag_follows_the_git_tag_and_its_event(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    order: list[str] = []
+    writer, audit, tagger = FakeWriter(order=order), Recorder(order=order), FakeTagger(order=order)
+
+    written = go(
+        history, FakeHost(c[7]), registry_of(c[3]), writer=writer, audit=audit, tagger=tagger
+    )
+
+    assert written.outcome == "registered"
+    assert order == ["git v0.1.0-rc", "event registration", "registry 0.1.0-rc"]
+    assert tagger.images == ["ghcr.io/acme/api"]  # the declaration's image
+    assert tagger.made == [(DIGEST, "0.1.0-rc")]  # the version, with no prefix, on the digest
+
+
+@pytest.mark.parametrize("case", ["moved", "failed"])
+def test_a_failure_of_the_registry_tag_leaves_the_git_tag_and_says_so(
+    history: History, evidence: StubEvidence, case: str
+) -> None:
+    c = history.c
+    writer, audit = FakeWriter(), Recorder()
+    failure = "PUT /v2/acme/api/manifests/0.1.0-rc -> 503"
+    tagger = (
+        FakeTagger({"0.1.0-rc": OTHER_DIGEST}) if case == "moved" else FakeTagger(fails=failure)
+    )
+
+    with pytest.raises(RegistryTagError) as refused:
+        go(history, FakeHost(c[7]), registry_of(c[3]), writer=writer, audit=audit, tagger=tagger)
+
+    made = "api: the rc tag v0.1.0-rc is made, and the registry tag 0.1.0-rc is not: "
+    if case == "moved":
+        assert str(refused.value) == (
+            f"{made}the registry tag 0.1.0-rc is on another digest: {TAG_MOVED}; "
+            "a person decides it, and GORA never moves it"
+        )
+        assert "asked again" not in str(refused.value)
+        assert tagger.held == {"0.1.0-rc": OTHER_DIGEST}  # where it was
+    else:
+        assert str(refused.value) == f"{made}{failure}; the registration asked again completes it"
+    assert isinstance(refused.value, RegistrationError)
+    assert [t.name for t in writer.made] == ["v0.1.0-rc"]  # the git tag stays
+    assert audit.actions == ["registration"]  # the git tag is the record
+
+
+def test_present_with_a_tagger_makes_a_missing_registry_tag_and_touches_no_git_tag(
+    history: History, evidence: StubEvidence
+) -> None:
+    """A registration asked again completes a write that stopped between the two tags."""
+    c = history.c
+    tag = annotated("v0.1.0-rc", c[3], "0.1.0-rc")
+    writer, audit, tagger = FakeWriter(), Recorder(), FakeTagger()
+
+    found = go(
+        history, FakeHost(c[7], [tag]), registry_of(c[3]), writer=writer, audit=audit, tagger=tagger
+    )
+    again = go(
+        history, FakeHost(c[7], [tag]), registry_of(c[3]), writer=writer, audit=audit, tagger=tagger
+    )
+
+    assert (found.outcome, again.outcome) == ("present", "present")
+    assert tagger.asked == [(DIGEST, "0.1.0-rc")] * 2
+    assert tagger.made == [(DIGEST, "0.1.0-rc")]  # once: the second finds it on the digest
+    assert writer.asked == [] and audit.events == []
+
+
+def test_present_with_a_moved_registry_tag_is_a_registry_tag_error(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    tag = annotated("v0.1.0-rc", c[3], "0.1.0-rc")
+    tagger = FakeTagger({"0.1.0-rc": OTHER_DIGEST})
+
+    with pytest.raises(RegistryTagError, match="GORA never moves it"):
+        go(
+            history,
+            FakeHost(c[7], [tag]),
+            registry_of(c[3]),
+            writer=FakeWriter(),
+            audit=Recorder(),
+            tagger=tagger,
+        )
+
+
+def test_the_dry_run_makes_no_tag_and_asks_for_no_tagger(
+    history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    tagger = FakeTagger()
+
+    found = go(history, FakeHost(c[7]), registry_of(c[3]))
+
+    assert found.outcome == "create"
+    assert tagger.images == [] and tagger.asked == []
+
+
+@pytest.mark.parametrize("given", ["writer", "tagger"])
+def test_a_writer_without_a_tagger_or_a_tagger_without_a_writer_is_a_value_error(
+    history: History, evidence: StubEvidence, given: str
+) -> None:
+    host, images = FakeHost(history.c[7]), registry_of(history.c[3])
+    writer, tagger = FakeWriter(), FakeTagger()
+
+    with pytest.raises(ValueError) as refused:
+        registration.register(
+            project=PROJECT,
+            artifact="api",
+            digest=DIGEST,
+            head=None,
+            host=host,
+            root=history.root,
+            git=GIT,
+            registry=images,
+            verifier=RefusingVerifier(),
+            writer=writer if given == "writer" else None,
+            audit=Recorder(),
+            tagger=tagger if given == "tagger" else None,
+        )
+
+    assert str(refused.value) == WRITER_AND_TAGGER
+    assert host.calls == [] and images.asked == [] and writer.asked == []
+    assert tagger.images == [] and tagger.asked == []
+
+
+@pytest.mark.parametrize("case", ["moved", "failed"])
+def test_a_moved_tag_or_a_failed_write_leaves_the_adapter_s_event_beside_registration(
+    history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The real GHCR tagger on a fake GHCR: the journal holds ``registration`` and then the
+    tagger's ``ghcr.tag``, ``refused`` or ``failed``."""
+    monkeypatch.setattr("gora.adapters.egress._sleep", lambda seconds: None)
+    c = history.c
+    index = index_bytes(c[3])
+    digest = "sha256:" + hashlib.sha256(index).hexdigest()  # the index's own: the tagger reads it
+    ghcr = Ghcr(path="acme/api", indexes={digest: index})
+    if case == "moved":
+        ghcr.tags["0.1.0-rc"] = index + b"\n"
+    else:
+        ghcr.put_status = 503
+    audit = Recorder()
+
+    def taggers(image: str) -> RegistryTagger:
+        assert image == "ghcr.io/acme/api"
+        return GhcrTagger("acme/api", TAGGER_SENTINEL, audit=audit, transport=ghcr.transport())
+
+    with pytest.raises(RegistryTagError):
+        go(
+            history,
+            FakeHost(c[7]),
+            Images(FakeRegistry({digest: index})),
+            digest=digest,
+            writer=FakeWriter(),
+            audit=audit,
+            tagger=taggers,
+        )
+
+    assert audit.actions == ["registration", "ghcr.tag"]
+    details = audit.events[1]["details"]
+    assert details["outcome"] == ("refused" if case == "moved" else "failed")
+    if case == "failed":
+        assert (details["operation"], details["status"]) == (
+            "PUT /v2/acme/api/manifests/0.1.0-rc",
+            503,
+        )

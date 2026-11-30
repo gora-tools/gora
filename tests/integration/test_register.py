@@ -3,13 +3,15 @@ own first live build (release-model section 11; ADR-017, ADR-018, ADR-023 sectio
 ADR-024 section 1).
 
 The command is run on the histories of ``tests/unit/test_registration.py`` with fakes for the code
-host, the registry, the verifier and the writer, which replace what the CLI module names (TESTING
-rule 6); where the writer's events matter, the real GitHub writer runs on a fake transport
-(``FakeGitHub``). The journal is the real one, at the path the isolation fixture gives
-``GORA_AUDIT_LOG``. The end-to-end test replaces none of what registration reads but the host and
-the network: it runs on GORA's own history up to the commit ``build.yml`` run 46029301799 built,
-the release files at that commit, the real index and its eight bundles as the registry served
-them, and the real Sigstore adapter with its pinned root; its write goes to a fake writer.
+host, the registry, the verifier, the writer and the registry tagger, which replace what the CLI
+module names (TESTING rule 6; the real factory of the tagger still checks its token); where the
+writer's events matter, the real GitHub writer runs on a fake transport (``FakeGitHub``). The
+journal is the real one, at the path the isolation fixture gives ``GORA_AUDIT_LOG``. The
+end-to-end test replaces none of what registration reads but the host and the network: it runs
+on GORA's own history up to the commit ``build.yml`` run 46029301799 built, the release files at
+that commit, the real index and its eight bundles as the registry served them, and the real
+Sigstore adapter with its pinned root; its write goes to a fake writer and a fake tagger, which
+receive both tags.
 """
 
 import json
@@ -25,9 +27,11 @@ from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
 import gora.transport.cli.commands as commands
-from gora.adapters import code_hosts
+from gora.adapters import code_hosts, registries
 from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
+from gora.adapters.github._http import NOT_INSTALLATION
+from gora.adapters.registries import NO_REGISTRY_TOKEN
 from gora.api.schemas import schema
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import NON_BLOCKING
@@ -56,6 +60,7 @@ from tests.registration_fakes import (
     ARM64,
     FakeHost,
     FakeRegistry,
+    FakeTagger,
     FakeWriter,
     Images,
     RefusingVerifier,
@@ -126,8 +131,10 @@ class Gora:
         self.asked: list[str] = []  # the repositories ``code_host`` was asked to read
         self.writers: list[str] = []  # the repositories ``tag_writer`` was asked to write to
         self.audits: list[AuditLogger] = []  # the audit logger each writer was given
+        self.tagger: FakeTagger | None = None  # the registry tagger of the last run that wrote
         monkeypatch.setenv("GORA_GIT", GIT)
         monkeypatch.setenv("GORA_GITHUB_TOKEN", SENTINEL)
+        monkeypatch.setenv("GORA_REGISTRY_TOKEN", SENTINEL)
         monkeypatch.setenv("COLUMNS", "1000")  # Typer's error box does not wrap a message
 
     def __call__(
@@ -139,9 +146,12 @@ class Gora:
         project: str | None = PROJECT,
         verifier: bool = False,
         writer: FakeWriter | FakeGitHub | None = None,
+        tagger: FakeTagger | None = None,
     ) -> Run:
         """``writer`` is a fake writer, or a fake GitHub the real writer is built on; with none,
-        a command that builds a writer fails the test."""
+        a command that builds a writer, or a registry tagger, fails the test. ``tagger`` is the
+        registry tagger, a new ``FakeTagger`` by default; the real factory runs first, so the
+        token it reads is checked as the command checks it."""
 
         def fake(repository: str, settings: Settings, **_: object) -> FakeHost:
             self.asked.append(repository)
@@ -160,8 +170,18 @@ class Gora:
                 raise AssertionError("the command built a writer")
             return writer
 
+        self.tagger = tagger if tagger is not None else FakeTagger()
+
+        def taggers(settings: Settings, *, audit: AuditLogger, **_: object) -> FakeTagger:
+            if writer is None:
+                raise AssertionError("the command built a registry tagger")
+            registries.registry_tagger(settings, audit=audit)  # the real check of the token
+            assert self.tagger is not None
+            return self.tagger
+
         self.monkeypatch.setattr(commands, "code_host", fake)
         self.monkeypatch.setattr(commands, "tag_writer", writes)
+        self.monkeypatch.setattr(commands, "registry_tagger", taggers)
         self.monkeypatch.setattr(commands, "registry", images)
         if not verifier:
             self.monkeypatch.setattr(commands, "SigstoreVerifier", RefusingVerifier)
@@ -184,6 +204,7 @@ class Gora:
 
         self.monkeypatch.setattr(commands, "code_host", reached)
         self.monkeypatch.setattr(commands, "tag_writer", reached)
+        self.monkeypatch.setattr(commands, "registry_tagger", reached)
         self.monkeypatch.setattr(commands, "registry", reached)
         self.monkeypatch.setattr(commands, "SigstoreVerifier", reached)
 
@@ -756,6 +777,98 @@ def test_a_message_that_does_not_record_its_candidate_is_refused_and_never_writt
 
     assert (run.code, run.out, run.err.splitlines()) == (1, "", [f"api: {NOT_SELF_RECORDED}"])
     assert writer.asked == [] and actions() == []
+    assert gora.tagger is not None and gora.tagger.asked == []
+
+
+# --- 6b. the registry tag ---------------------------------------------------------------------
+
+
+def test_the_write_makes_the_rc_tag_and_then_the_registry_tag_of_the_version(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    order: list[str] = []
+    writer, tagger = FakeWriter(order=order), FakeTagger(order=order)
+
+    run = gora(
+        *writing(),
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=writer,
+        tagger=tagger,
+    )
+
+    assert (run.code, run.err) == (0, ""), run.err
+    assert order == ["git v0.1.0-rc", "registry 0.1.0-rc"]
+    assert tagger.images == ["ghcr.io/acme/api"] and tagger.made == [(DIGEST, "0.1.0-rc")]
+
+
+@pytest.mark.parametrize(
+    ("token", "message"),
+    [
+        pytest.param(None, NO_REGISTRY_TOKEN, id="missing"),
+        pytest.param("", NO_REGISTRY_TOKEN, id="empty"),
+        pytest.param("ghp_-fake-register-2", NOT_INSTALLATION, id="classic"),
+        pytest.param("github_pat_-fake-register-2", NOT_INSTALLATION, id="fine-grained"),
+    ],
+)
+def test_a_missing_or_a_person_s_registry_token_is_a_usage_error_before_anything_is_read(
+    gora: Gora,
+    history: History,
+    evidence: StubEvidence,
+    monkeypatch: pytest.MonkeyPatch,
+    token: str | None,
+    message: str,
+) -> None:
+    if token is None:
+        monkeypatch.delenv("GORA_REGISTRY_TOKEN")
+    else:
+        monkeypatch.setenv("GORA_REGISTRY_TOKEN", token)
+    c = history.c
+    host, images, writer = FakeHost(c[7]), registry_of(c[3]), FakeWriter()
+
+    run = gora(*writing(), host=host, images=images, cwd=history.root, writer=writer)
+
+    assert run.code == 2 and run.out == ""
+    assert message in run.err
+    assert host.calls == [] and images.asked == [] and writer.asked == []
+    if token:
+        assert token not in run.err
+    assert actions() == []
+
+
+def test_a_failed_registry_tag_is_exit_1_and_says_the_rc_tag_is_made(
+    gora: Gora, history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The journal fails too: its report says the rc tag is made and the registry tag is not,
+    never that the registration did not complete."""
+    c = history.c
+    fail_writes(monkeypatch)
+    failure = "PUT /v2/acme/api/manifests/0.1.0-rc -> 503"
+    writer = FakeWriter()
+
+    run = gora(
+        *writing(),
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=writer,
+        tagger=FakeTagger(fails=failure),
+    )
+
+    assert run.code == 1 and run.out == ""
+    lines = run.err.splitlines()
+    assert lines[:2] == [
+        "api: the rc tag v0.1.0-rc is made, and the registry tag 0.1.0-rc is not: "
+        f"{failure}; the registration asked again completes it",
+        "the rc tag is made and the registry tag is not; "
+        "1 events were not recorded in the audit journal",
+    ]
+    assert "did not complete" not in run.err
+    assert [t.name for t in writer.made] == ["v0.1.0-rc"]
+    (missed,) = [json.loads(line) for line in lines[2:]]
+    assert missed["action"] == "registration"
 
 
 # --- 7. the journal first ---------------------------------------------------------------------
@@ -1107,4 +1220,8 @@ def test_gora_s_first_live_build_registers_at_its_initial_version_with_its_messa
         update={"outcome": "registered"}
     )
     assert gora.writers == [OWN]
-    assert actions() == ["registration"]  # the fake writer records nothing of its own
+    assert actions() == ["registration"]  # the fake writer and tagger record nothing of their own
+    # Both tags: the registry tag of the version on the digest the build made.
+    assert gora.tagger is not None
+    assert gora.tagger.images == ["ghcr.io/gora-tools/gora"]
+    assert gora.tagger.made == [(OWN_INDEX, version)]

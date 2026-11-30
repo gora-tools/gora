@@ -1,5 +1,5 @@
-"""GHCR tool adapter: a read-only registry adapter for public packages."""
+"""GHCR tool adapter: a registry reader for public packages, and the writer of a registry tag."""
 
-from gora.adapters.ghcr.adapter import GhcrRegistry, RegistryError
+from gora.adapters.ghcr.adapter import GhcrRegistry, GhcrTagger, RegistryError
 
-__all__ = ["GhcrRegistry", "RegistryError"]
+__all__ = ["GhcrRegistry", "GhcrTagger", "RegistryError"]

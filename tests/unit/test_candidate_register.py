@@ -3,13 +3,16 @@ ADR-024 section 1, ADR-027 section 3, ADR-006, the note on the reader's token).
 
 The job ``register`` of ``.github/workflows/candidate.yml`` runs ``gora register``, which writes
 the rc tag, on the digest that ``build`` made, as GORA's App, with a token of its own that may
-create a tag in this repository, one registration at a time, with the journal on standard error,
-and shows the answer in the job summary. What this file holds is the job's invariants, read from
-the parsed file, offline (TESTING rule 6), and not its text: it needs ``build`` alone and runs on
-a push; its environment, permission and limit; its group; its token step and its one ``write``,
-the one place its token is set, and the order of its steps; the command's digest, that it is no
-dry run, and its journal; that a refusal is a red run; and that nothing in it builds, signs or
-pushes, and nothing in it but its token's permission writes. The jobs ``guard``, ``changes`` and
+create a tag in this repository, and then the registry tag of its version with the run's own
+token and the job's ``packages: write`` (ADR-022 section 14), one registration at a time, with
+the journal on standard error, and shows the answer in the job summary. What this file holds is
+the job's invariants, read from the parsed file, offline (TESTING rule 6), and not its text: it
+needs ``build`` alone and runs on a push; its environment, exactly ``contents: read`` and
+``packages: write``, and its limit; its group; its token step and that token's ``write``, the
+one place its token is set, and the order of its steps; the command's digest, that it is no dry
+run, its registry token from ``${{ github.token }}``, and its journal; that a refusal is a red
+run; and that nothing in it builds, signs or pushes, and nothing in it but its token's
+permission and its own ``packages: write`` writes. The jobs ``guard``, ``changes`` and
 ``build``, the set of jobs and the places of the token across the file are
 ``tests/unit/test_candidate.py``'s, whose readers this file uses.
 
@@ -74,6 +77,11 @@ DIGEST_FLAG = '--digest "$DIGEST"'
 HEAD_FLAG = '--head "$COMMIT"'
 # What a job that reads never holds, besides what `WRITES` and `BUILDS` name.
 PUSHES = re.compile(r"\bgit\s+(?:push|tag|commit)\b|\bgh\s")
+# The job's permissions: the clone, and the registry tag with the run's own token.
+PERMISSIONS = {"contents": "read", "packages": "write"}
+# The registry tag's token: the run's own, set in the command's step alone (ADR-022 section 14).
+REGISTRY_SETTING = "GORA_REGISTRY_TOKEN"
+ACTIONS_SOURCE = "${{ github.token }}"
 
 
 def _register(document: Document) -> dict[str, Any]:
@@ -121,13 +129,17 @@ def needs_problems(document: Document) -> list[str]:
 
 
 def scope_problems(document: Document) -> list[str]:
-    """The environment `gora`, `contents: read` alone and a limit."""
+    """The environment `gora`, exactly `contents: read` and `packages: write` (the registry tag,
+    with the run's own token), and a limit."""
     job = _register(document)
     bad = []
     if job.get("environment") != "gora":
         bad.append(f"scope: the environment is {job.get('environment')!r}, not gora")
-    if job.get("permissions") != {"contents": "read"}:
-        bad.append(f"scope: permissions are {job.get('permissions')!r}, not contents read alone")
+    if job.get("permissions") != PERMISSIONS:
+        bad.append(
+            f"scope: permissions are {job.get('permissions')!r}, not exactly contents read and "
+            "packages write"
+        )
     minutes = job.get("timeout-minutes")
     if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
         bad.append(f"scope: timeout-minutes is {minutes!r}, not a limit")
@@ -251,6 +263,10 @@ def command_problems(document: Document) -> list[str]:
         bad.append(f"command: the head is not the pushed commit ({HEAD_FLAG}, COMMIT {COMMIT})")
     if env.get("GORA_PROJECT") != PROJECT:
         bad.append(f"command: GORA_PROJECT is {env.get('GORA_PROJECT')!r}, not {PROJECT}")
+    if env.get(REGISTRY_SETTING) != ACTIONS_SOURCE:
+        bad.append(
+            f"command: {REGISTRY_SETTING} is {env.get(REGISTRY_SETTING)!r}, not {ACTIONS_SOURCE}"
+        )
     return bad
 
 
@@ -291,24 +307,29 @@ def failure_problems(document: Document) -> list[str]:
     return bad
 
 
-def _without_the_tokens_write(job: dict[str, Any]) -> dict[str, Any]:
-    """The job with its token step's `permission-contents: write` taken out, when there is one
-    token step and that is its value: the one `write` the job may hold."""
+def _without_the_jobs_writes(job: dict[str, Any]) -> dict[str, Any]:
+    """The job with its two writes taken out, each when it is there with that value: its token
+    step's `permission-contents: write`, when there is one token step, and the job's own
+    `permissions: packages: write`. Nothing else is exempt."""
     copied = copy.deepcopy(job)
     steps = [s for s in copied.get("steps") or [] if isinstance(s, dict) and _uses(TOKEN_ACTION)(s)]
     given = steps[0].get("with") if len(steps) == 1 else None
     if isinstance(given, dict) and given.get("permission-contents") == "write":
         del given["permission-contents"]
+    permissions = copied.get("permissions")
+    if isinstance(permissions, dict) and permissions.get("packages") == "write":
+        del permissions["packages"]
     return copied
 
 
 def builds_problems(document: Document) -> list[str]:
     """Nothing in the job builds, signs or pushes, and the word `write` appears in it exactly
-    once, as its token step's `permission-contents: write`: the command writes the rc tag
-    through that token, and nothing else of the job writes."""
+    twice, and `packages` once: its token step's `permission-contents: write`, through which the
+    command writes the rc tag, and the job's `packages: write`, through which it writes the
+    registry tag with the run's own token. Nothing else of the job writes."""
     return [
         f"builds: {text!r}"
-        for text in _strings(_without_the_tokens_write(_register(document)))
+        for text in _strings(_without_the_jobs_writes(_register(document)))
         if BUILDS.search(text) or WRITES.search(text) or PUSHES.search(text)
     ]
 
@@ -373,11 +394,16 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     assert len(list(_strings(_register(document)))) > 20
     assert len(list(_scripts({"jobs": {JOB: _register(document)}}))) == 3
     assert len(CHECKS) == len({check.__name__ for check in CHECKS})
-    # The one `write` of the job is its token's, and the exemption takes that one out alone.
+    # The two `write`s of the job are its token's and its own `packages`, and the exemption
+    # takes those out alone.
     job = _register(document)
-    assert [text for text in _strings(job) if WRITES.search(text)] == ["write"]
-    assert [text for text in _strings(_without_the_tokens_write(job)) if WRITES.search(text)] == []
+    assert [text for text in _strings(job) if WRITES.search(text)] == ["write", "write"]
+    assert [text for text in _strings(job) if BUILDS.search(text)] == ["packages"]
+    exempt = list(_strings(_without_the_jobs_writes(job)))
+    assert [text for text in exempt if WRITES.search(text) or BUILDS.search(text)] == []
     assert (_token_step(document) or {}).get("with", {}).get("permission-contents") == "write"
+    assert job.get("permissions") == PERMISSIONS
+    assert (steps[running].get("env") or {}).get(REGISTRY_SETTING) == ACTIONS_SOURCE
     assert job.get("concurrency") == GROUP
     assert (steps[running].get("env") or {}).get(AUDIT_LOG) == STREAM
 
@@ -409,6 +435,8 @@ JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n"
 LIMIT = "    timeout-minutes: 10\n"
 AUDIT_LINE = f'          {AUDIT_LOG}: "-"\n'
 GROUP_LINE = "    concurrency:\n      group: register-gora\n      cancel-in-progress: false\n"
+PACKAGES_LINE = "      packages: write\n"
+REGISTRY_LINE = f"          {REGISTRY_SETTING}: {ACTIONS_SOURCE}\n"
 OTHER_ACTION = "actions/some-other-action@0123456789abcdef0123456789abcdef01234567 # v1.0.0"
 TOKEN_PIN = re.compile(rf"{re.escape(TOKEN_ACTION)}[0-9a-f]{{40}} # v[\w.]+")
 
@@ -463,6 +491,28 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["scope", "builds"],
     ),
     ("no-limit", _in_job(LIMIT, ""), ["scope"]),
+    ("packages-removed", _in_job(PACKAGES_LINE, ""), ["scope"]),
+    ("packages-read", _in_job(PACKAGES_LINE, "      packages: read\n"), ["scope", "builds"]),
+    # the registry tag's token, the run's own
+    ("registry-token-removed", _in_job(REGISTRY_LINE, ""), ["command"]),
+    (
+        "registry-token-from-secrets-github-token",
+        _in_job(REGISTRY_LINE, f"          {REGISTRY_SETTING}: ${{{{ secrets.GITHUB_TOKEN }}}}\n"),
+        ["command"],
+    ),
+    (
+        "registry-token-from-the-apps-token",
+        _in_job(REGISTRY_LINE, f"          {REGISTRY_SETTING}: {TOKEN_SOURCE}\n"),
+        ["command"],
+    ),
+    (
+        "packages-in-the-token-step",
+        _in_job(
+            "permission-metadata: read\n",
+            "permission-metadata: read\n          permission-packages: write\n",
+        ),
+        ["inputs", "builds"],
+    ),
     # one registration at a time
     ("no-group", _in_job(GROUP_LINE, ""), ["concurrency"]),
     (

@@ -11,8 +11,13 @@ storage host.
 
 The suite is offline (TESTING rule 6): the answers are served through ``mock_transport``, as
 streams, byte for byte, with the content types recorded.
+
+The registry tag's writer, ``GhcrTagger``, runs on answers of the shape the OCI distribution
+specification and the Docker registry token protocol give (``Ghcr``): GHCR's write cannot be
+recorded without a write. Every token-shaped value here has the ``ghs_-`` form no scan reads.
 """
 
+import base64
 import hashlib
 import json
 from collections.abc import Callable
@@ -23,10 +28,21 @@ import httpx2
 import pytest
 
 from gora.adapters import egress
-from gora.adapters.ghcr import GhcrRegistry, RegistryError
+from gora.adapters.ghcr import GhcrRegistry, GhcrTagger, RegistryError
 from gora.adapters.ghcr.adapter import MAX_REFERRERS
-from gora.adapters.registries import REGISTRIES, check_image, registry
+from gora.adapters.github._http import NOT_BEARER, NOT_INSTALLATION
+from gora.adapters.registries import (
+    NO_REGISTRY_TOKEN,
+    REGISTRIES,
+    REGISTRY_TAGGERS,
+    check_image,
+    registry,
+    registry_tagger,
+)
+from gora.config.settings import Settings
+from gora.services.registry import TAG_MOVED, RegistryTagMovedError
 from tests.audit_fakes import mock_transport
+from tests.registration_fakes import Recorder
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "registry" / "ghcr"
 IMAGE = "ghcr.io/gora-tools/gora"
@@ -603,3 +619,386 @@ def test_ghcr_is_the_one_registry_and_its_entry_is_the_adapter() -> None:
     assert list(REGISTRIES) == ["ghcr.io"]
     assert isinstance(registry(IMAGE, transport=Fake().transport()), GhcrRegistry)
     check_image(IMAGE)
+
+
+# --- the registry tag: GhcrTagger ---------------------------------------------------------------
+#
+# GHCR's write cannot be recorded without a write, so the answers are of the shape the OCI
+# distribution specification and the Docker registry token protocol give, served offline.
+
+TAGGER_SENTINEL = "ghs_-fake-sentinel-registry-tagger-1"  # the ``ghs_-`` form no scan reads
+PUSH_SERVED = "fake-sentinel-registry-push-1"  # the token GHCR answers, in no token's shape
+VERSION = "0.2.3-rc"
+MOVED_BODY = INDEX_BYTES + b"\n"  # another index: it hashes to another digest
+NO_HEADER = "no Docker-Content-Digest"
+
+
+class Ghcr:
+    """GHCR as the tagger reaches it: the token endpoint, the manifests by digest and by tag,
+    and the ``PUT`` of a tag, which it holds from then on. Every request is kept.
+
+    ``tags`` maps a tag to the bytes it points to, and ``indexes`` a digest to its index, by
+    default the recorded one, in the repository ``path``. ``put_status`` is the status of a
+    ``PUT``, and ``put_digest`` the ``Docker-Content-Digest`` of its ``201``: by default the
+    digest of the body sent; ``NO_HEADER`` for none.
+    """
+
+    def __init__(
+        self,
+        tags: dict[str, bytes] | None = None,
+        *,
+        path: str = PATH,
+        indexes: dict[str, bytes] | None = None,
+    ) -> None:
+        self.requests: list[httpx2.Request] = []
+        self.tags = dict(tags or {})
+        self.path = path
+        self.indexes = {INDEX: INDEX_BYTES} if indexes is None else dict(indexes)
+        self.token_status = 200
+        self.token_text: str | None = None
+        self.put_status = 201
+        self.put_digest: str | None = None
+
+    def transport(self) -> httpx2.MockTransport:
+        return mock_transport(self)
+
+    def methods(self) -> list[str]:
+        return [f"{request.method} {request.url.path}" for request in self.requests]
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        assert request.url.host == "ghcr.io", f"a request to {request.url.host}"
+        path = request.url.path
+        if path == "/token":
+            if self.token_status != 200:
+                body: dict[str, Any] = {"errors": [{"code": "DENIED"}]}
+                if self.token_text is not None:
+                    body["message"] = self.token_text
+                return httpx2.Response(self.token_status, json=body)
+            return httpx2.Response(200, json={"token": PUSH_SERVED})
+        prefix = f"/v2/{self.path}/manifests/"
+        assert path.startswith(prefix), f"asked {path}"
+        reference = path.removeprefix(prefix)
+        if request.method == "GET":
+            body_bytes = self.indexes.get(reference, self.tags.get(reference))
+            if body_bytes is None:
+                return httpx2.Response(404, json={"errors": [{"code": "MANIFEST_UNKNOWN"}]})
+            return httpx2.Response(200, content=body_bytes, headers={"Content-Type": OCI_INDEX})
+        assert request.method == "PUT", f"a {request.method}"
+        if self.put_status != 201:
+            return httpx2.Response(self.put_status, json={"errors": [{"code": "UNAVAILABLE"}]})
+        self.tags[reference] = request.content
+        digest = self.put_digest or _sha(request.content)
+        headers = {} if digest == NO_HEADER else {"Docker-Content-Digest": digest}
+        return httpx2.Response(201, headers=headers)
+
+
+def tagger(ghcr: Ghcr, audit: Recorder | None = None) -> GhcrTagger:
+    return GhcrTagger(PATH, TAGGER_SENTINEL, audit=audit or Recorder(), transport=ghcr.transport())
+
+
+def tag_events(audit: Recorder) -> list[dict[str, Any]]:
+    return [event["details"] for event in audit.events if event["action"] == "ghcr.tag"]
+
+
+def test_an_absent_tag_is_created_with_the_index_s_own_bytes_and_type() -> None:
+    ghcr = Ghcr()
+
+    assert tagger(ghcr).tag(INDEX, VERSION) == "created"
+
+    assert ghcr.methods() == [
+        "GET /token",
+        f"GET /v2/{PATH}/manifests/{VERSION}",
+        f"GET /v2/{PATH}/manifests/{INDEX}",
+        f"PUT /v2/{PATH}/manifests/{VERSION}",
+    ]
+    put = ghcr.requests[-1]
+    assert put.content == INDEX_BYTES
+    assert put.headers["content-type"] == OCI_INDEX
+    assert ghcr.tags[VERSION] == INDEX_BYTES
+
+
+def test_a_tag_on_the_digest_is_present_and_nothing_is_written() -> None:
+    ghcr = Ghcr({VERSION: INDEX_BYTES})
+
+    assert tagger(ghcr).tag(INDEX, VERSION) == "present"
+
+    assert not any(request.method == "PUT" for request in ghcr.requests)
+    assert ghcr.methods()[-1] == f"GET /v2/{PATH}/manifests/{VERSION}"
+
+
+def test_the_token_is_asked_once_with_basic_and_push_and_is_the_bearer_of_every_request_after() -> (
+    None
+):
+    ghcr = Ghcr()
+    writer = tagger(ghcr)
+
+    writer.tag(INDEX, VERSION)
+    writer.tag(INDEX, VERSION)  # present: the token is not asked again
+
+    token, *after = ghcr.requests
+    assert [request.url.path for request in ghcr.requests].count("/token") == 1
+    assert dict(token.url.params) == {
+        "scope": f"repository:{PATH}:pull,push",
+        "service": "ghcr.io",
+    }
+    basic = base64.b64encode(f"gora:{TAGGER_SENTINEL}".encode()).decode()
+    assert token.headers["authorization"] == f"Basic {basic}"
+    for request in after:
+        assert request.headers["authorization"] == f"Bearer {PUSH_SERVED}"
+        assert TAGGER_SENTINEL not in str(request.headers) and basic not in str(request.headers)
+
+
+def test_a_tag_on_another_digest_is_refused_and_not_moved() -> None:
+    ghcr = Ghcr({VERSION: MOVED_BODY})
+
+    with pytest.raises(RegistryTagMovedError) as info:
+        tagger(ghcr).tag(INDEX, VERSION)
+
+    assert not any(request.method == "PUT" for request in ghcr.requests)
+    assert ghcr.tags[VERSION] == MOVED_BODY  # where it was
+    message = str(info.value)
+    assert VERSION in message and TAG_MOVED in message
+    assert _sha(MOVED_BODY) not in message and INDEX not in message
+
+
+PERSONS_TOKENS = {
+    "classic": "ghp_-fake-registry-1",
+    "fine-grained": "github_pat_-fake-registry-1",
+    "empty": "",
+    "not-a-b64token": "ghs_x y",
+}
+
+
+@pytest.mark.parametrize("token", PERSONS_TOKENS.values(), ids=list(PERSONS_TOKENS))
+def test_a_person_s_token_is_refused_before_any_request(token: str) -> None:
+    ghcr = Ghcr()
+    audit = Recorder()
+
+    with pytest.raises(ValueError) as info:
+        GhcrTagger(PATH, token, audit=audit, transport=ghcr.transport()).tag(INDEX, VERSION)
+
+    assert str(info.value) in (NOT_BEARER, NOT_INSTALLATION)  # the GitHub core's words
+    assert ghcr.requests == [] and audit.events == []
+    if token:
+        assert token not in str(info.value)
+
+
+@pytest.mark.parametrize("digest", [_sha(b"other"), NO_HEADER], ids=["another", "none"])
+def test_a_put_answered_201_without_the_digest_is_an_error(digest: str) -> None:
+    ghcr = Ghcr()
+    ghcr.put_digest = digest
+
+    with pytest.raises(RegistryError) as info:
+        tagger(ghcr).tag(INDEX, VERSION)
+
+    assert str(info.value) == (
+        f"PUT /v2/{PATH}/manifests/{VERSION} failed: unexpected response "
+        "(the answer is not 201 with a Docker-Content-Digest that is the digest)"
+    )
+
+
+def test_a_put_answered_503_is_one_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(egress, "_sleep", lambda seconds: None)
+    ghcr = Ghcr()
+    ghcr.put_status = 503
+
+    with pytest.raises(RegistryError) as info:
+        tagger(ghcr).tag(INDEX, VERSION)
+
+    assert [request.method for request in ghcr.requests].count("PUT") == 1
+    assert str(info.value).startswith(f"PUT /v2/{PATH}/manifests/{VERSION} -> 503")
+
+
+def test_every_call_records_one_ghcr_tag_event_with_its_outcome() -> None:
+    """The four outcomes, each of one call: created, present, refused with the digest GORA
+    computed of the body it read, failed with the operation and the status."""
+    audit = Recorder()
+    common = {"repository": PATH, "tag": VERSION, "digest": INDEX}
+
+    tagger(Ghcr(), audit).tag(INDEX, VERSION)
+    tagger(Ghcr({VERSION: INDEX_BYTES}), audit).tag(INDEX, VERSION)
+    moved = Ghcr({VERSION: MOVED_BODY})
+    with pytest.raises(RegistryTagMovedError):
+        tagger(moved, audit).tag(INDEX, VERSION)
+    failing = Ghcr()
+    failing.put_status = 503
+    with pytest.raises(RegistryError):
+        tagger(failing, audit).tag(INDEX, VERSION)
+    refused_token = Ghcr()
+    refused_token.token_status = 401
+    with pytest.raises(RegistryError):
+        tagger(refused_token, audit).tag(INDEX, VERSION)
+
+    assert tag_events(audit) == [
+        {**common, "outcome": "created"},
+        {**common, "outcome": "present"},
+        {**common, "outcome": "refused", "found": _sha(MOVED_BODY)},
+        {
+            **common,
+            "outcome": "failed",
+            "operation": f"PUT /v2/{PATH}/manifests/{VERSION}",
+            "status": 503,
+        },
+        {**common, "outcome": "failed", "operation": "GET /token", "status": 401},
+    ]
+    assert audit.actions == ["ghcr.tag"] * 5
+
+
+def test_a_token_endpoint_that_answers_404_is_a_failure_and_never_an_absent_tag() -> None:
+    """Only the tag's own ``404`` is absent: a ``404`` of the token request writes nothing."""
+    ghcr = Ghcr()
+    ghcr.token_status = 404
+    audit = Recorder()
+
+    with pytest.raises(RegistryError):
+        tagger(ghcr, audit).tag(INDEX, VERSION)
+
+    assert ghcr.methods() == ["GET /token"]
+    (event,) = tag_events(audit)
+    assert (event["outcome"], event["operation"], event["status"]) == ("failed", "GET /token", 404)
+
+
+def test_a_transport_failure_records_its_class_name_as_the_status() -> None:
+    audit = Recorder()
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused")
+
+    with pytest.raises(RegistryError):
+        GhcrTagger(PATH, TAGGER_SENTINEL, audit=audit, transport=mock_transport(answer)).tag(
+            INDEX, VERSION
+        )
+
+    (event,) = tag_events(audit)
+    assert (event["operation"], event["status"]) == ("GET /token", "ConnectError")
+
+
+def test_no_event_holds_a_token() -> None:
+    audit = Recorder()
+    tagger(Ghcr(), audit).tag(INDEX, VERSION)
+    failing = Ghcr()
+    failing.token_status = 401
+    with pytest.raises(RegistryError):
+        tagger(failing, audit).tag(INDEX, VERSION)
+
+    text = json.dumps(audit.events)
+    basic = base64.b64encode(f"gora:{TAGGER_SENTINEL}".encode()).decode()
+    for secret in (TAGGER_SENTINEL, PUSH_SERVED, basic):
+        assert secret not in text
+    assert len(tag_events(audit)) == 2  # calibration: both were recorded
+
+
+def test_a_token_endpoint_whose_text_reflects_the_token_shows_no_text() -> None:
+    """The Basic credential egress hides is the base64 of ``gora:<token>``: the raw token is
+    hidden by its shape. Calibration: a text that holds no token is shown, and neither carries
+    the words of a read's refusal."""
+    reflecting = Ghcr()
+    reflecting.token_status = 401
+    reflecting.token_text = f"bad credential {TAGGER_SENTINEL}"
+    plain = Ghcr()
+    plain.token_status = 401
+    plain.token_text = "denied"
+
+    with pytest.raises(RegistryError) as hidden:
+        tagger(reflecting).tag(INDEX, VERSION)
+    with pytest.raises(RegistryError) as shown:
+        tagger(plain).tag(INDEX, VERSION)
+
+    assert str(hidden.value) == "GET /token -> 401"
+    assert str(shown.value) == "GET /token -> 401: denied"
+    assert "public" not in str(hidden.value) + str(shown.value)
+
+
+def test_the_registry_token_is_not_in_the_text_of_the_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GORA_REGISTRY_TOKEN", TAGGER_SENTINEL)
+    settings = Settings()
+
+    assert settings.registry_token.get_secret_value() == TAGGER_SENTINEL  # calibration
+    for text in (repr(settings), str(settings), str(settings.model_dump())):
+        assert TAGGER_SENTINEL not in text
+    assert TAGGER_SENTINEL not in settings.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("digest", "tag", "words"),
+    [
+        ("sha256:abc", VERSION, "digest"),
+        (INDEX, "", "tag must be"),
+        (INDEX, "-rc", "tag must be"),
+        (INDEX, "a/b", "tag must be"),
+        (INDEX, "x" * 129, "tag must be"),
+    ],
+)
+def test_a_caller_s_mistake_is_a_value_error_before_any_request_and_no_event(
+    digest: str, tag: str, words: str
+) -> None:
+    ghcr = Ghcr()
+    audit = Recorder()
+
+    with pytest.raises(ValueError, match=words):
+        tagger(ghcr, audit).tag(digest, tag)
+
+    assert ghcr.requests == [] and audit.events == []
+
+
+def test_an_index_that_does_not_hash_to_its_digest_is_not_written() -> None:
+    class Wrong(Ghcr):
+        def __call__(self, request: httpx2.Request) -> httpx2.Response:
+            if request.method == "GET" and request.url.path.endswith(INDEX):
+                self.requests.append(request)
+                return httpx2.Response(200, content=MOVED_BODY, headers={"Content-Type": OCI_INDEX})
+            return super().__call__(request)
+
+    ghcr = Wrong()
+
+    with pytest.raises(RegistryError, match="not an OCI image index that hashes to it"):
+        tagger(ghcr).tag(INDEX, VERSION)
+
+    assert not any(request.method == "PUT" for request in ghcr.requests)
+
+
+# --- the factory of the tagger -----------------------------------------------------------------
+
+
+def settings_with(token: str, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    monkeypatch.setenv("GORA_REGISTRY_TOKEN", token)
+    return Settings()
+
+
+def test_the_factory_checks_the_token_when_it_is_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError) as empty:
+        registry_tagger(settings_with("", monkeypatch), audit=Recorder())
+    with pytest.raises(ValueError) as person:
+        registry_tagger(settings_with("ghp_-fake-registry-2", monkeypatch), audit=Recorder())
+
+    assert str(empty.value) == NO_REGISTRY_TOKEN
+    assert NO_REGISTRY_TOKEN == "GORA_REGISTRY_TOKEN is required to write a registry tag on ghcr.io"
+    assert str(person.value) == NOT_INSTALLATION
+    assert "ghp_" not in str(person.value)
+
+
+def test_the_factory_gives_the_ghcr_tagger_of_an_image_and_refuses_another_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ghcr = Ghcr()
+    audit = Recorder()
+    factory = registry_tagger(
+        settings_with(TAGGER_SENTINEL, monkeypatch), audit=audit, transport=ghcr.transport()
+    )
+
+    made = factory(IMAGE)
+
+    assert isinstance(made, GhcrTagger)
+    assert made.tag(INDEX, VERSION) == "created"
+    assert tag_events(audit)[0]["repository"] == PATH  # the events go to the audit given
+    with pytest.raises(ValueError, match=r"no adapter reads the registry quay\.io"):
+        factory("quay.io/gora-tools/gora")
+    with pytest.raises(ValueError, match="image must be"):
+        factory("gora-tools/gora")
+
+
+def test_the_registries_a_tag_is_written_to_are_the_registries_read() -> None:
+    assert set(REGISTRY_TAGGERS) == set(REGISTRIES)

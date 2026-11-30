@@ -1,14 +1,25 @@
-"""An image registry's evidence, read through one port (ADR-006, ADR-018).
+"""An image registry's evidence, read through one port, and the registry tag, written through
+another (ADR-006, ADR-018, ADR-024 section 2).
 
 Registration verifies the evidence attached to a digest, and that evidence is kept in the
 registry the image is in. ``Registry`` is what the services need of the adapter that reads
 one, and each registry has an adapter that serves it (``gora.adapters.registries`` says which
-one reads an image). It is owned by its consumer, as ``CodeHost`` is. The adapter imports
-nothing of a service; the mapping that chooses an adapter names the port as the type its
-factories return, so that mypy checks each adapter against it.
+one reads an image). ``RegistryTagger`` is registration's one write to a registry: the registry
+tag ``X.Y.Z-rc`` on the digest of a candidate. Both are owned by their consumer, as ``CodeHost``
+is. A leaf adapter imports from this module only the port it serves and that port's error
+(``RegistryTagMovedError``), and nothing else of a service: this module imports only
+``typing``, so neither side makes a cycle. The mapping that chooses an adapter names the port as
+the type its factories return, so that mypy checks each adapter against it.
 """
 
-from typing import Protocol
+from typing import Literal, Protocol
+
+TAG_MOVED = "a registry tag is a pointer: GORA never moves one"
+
+
+class RegistryTagMovedError(Exception):
+    """The registry tag is on another digest. A registry tag is a pointer, and GORA never moves
+    one: the message names the tag and the rule, and no digest of the host's."""
 
 
 class Registry(Protocol):
@@ -35,4 +46,26 @@ class Registry(Protocol):
 
         At least one: a digest with no bundle is an error that names it.
         """
+        ...
+
+
+class RegistryTagger(Protocol):
+    """Registration's one write to a registry: a registry tag on a digest (ADR-024 section 2).
+
+    The git tag and the digest are the source of truth, and a registry tag is a pointer. A
+    registry such as GHCR protects no tag, unlike a git tag under a ruleset, so the write is
+    check-then-act and never a move. The contract every adapter keeps:
+
+    - **Exactly what it is given.** The digest and the tag are the caller's, and the adapter
+      writes them as they are.
+    - **Check-then-act, never a move.** It reads the tag first: absent, it writes it and answers
+      ``created``; on this digest, it writes nothing and answers ``present``; on another digest,
+      it raises ``RegistryTagMovedError`` and writes nothing. A write is never retried.
+    - **Audited.** Every call that passes the caller's checks records its own event, with no
+      token, header or body in it.
+    - **A caller's mistake is a ``ValueError``,** raised before any request.
+    """
+
+    def tag(self, digest: str, tag: str) -> Literal["created", "present"]:
+        """The registry tag ``tag`` on ``digest``, made by this call or found made so."""
         ...
