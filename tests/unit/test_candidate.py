@@ -1,17 +1,22 @@
 """The workflow that asks GORA which artifacts a commit is a candidate of holds its shape
 (ADR-022 sections 4 and 14, ADR-006, the note on the reader's token).
 
-``.github/workflows/candidate.yml`` mints GORA's App token, narrowed to read, in one job of the
-environment ``gora``, and hands it to ``gora changes`` as ``GORA_GITHUB_TOKEN``. The core passes
-any installation token, so what the token is, is decided where it is made: this file. Read from
-the file itself, offline (TESTING rule 6): each check is a function of the workflow's text, and
-each statement is shown red here on a defect of its class (ADR-0016 rule 1), made as a change of
-the real file's text, before it is trusted on the real file.
+``.github/workflows/candidate.yml`` mints GORA's App token, narrowed to read, in the job
+``changes`` of the environment ``gora``, and hands it to ``gora changes`` as
+``GORA_GITHUB_TOKEN``; its job ``register`` mints one of its own for ``gora register``. The core
+passes any installation token, so what the token is, is decided where it is made: this file.
+Read from the file itself, offline (TESTING rule 6): each check is a function of the workflow's
+text, and each statement is shown red here on a defect of its class (ADR-0016 rule 1), made as a
+change of the real file's text, before it is trusted on the real file.
 
-The file has three jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
+The file has four jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
 ``build``, a call of ``build.yml`` that holds the registry and the OIDC token for it and no GORA
 identity (no environment, no secret passed or inherited); what ``build.yml`` holds is
-``tests/unit/test_build_workflow.py``'s.
+``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, reads, builds and signs
+nothing too, and the invariants of its own are ``tests/unit/test_candidate_register.py``'s: this
+file holds the set of jobs, the environments, the places the token is set, the limits and what
+no job that reads holds. The defects of this file change the text of the file before the job
+``register``, where each anchor appears once, and keep the rest.
 
 What the test holds is the token's source in this file. The core still passes any installation
 token, and a first live run on ``main`` is the only proof that the job runs. Comments of the
@@ -68,9 +73,11 @@ TRACE = re.compile(r"(?m)^\s*set\s+(?:-\w*\s+)*[-+]\w*x|xtrace")
 ECHOES_TOKEN = re.compile(r"(?mi)^\s*(?:echo|printf)\b.*token")
 DUMPS_ENV = re.compile(r"(?m)^\s*(?:env|printenv|export\s+-p)\s*$")
 BUILDS = re.compile(r"docker|crane|cosign|syft|packages", re.I)
-# What neither `guard` nor `changes` holds: they neither build nor sign; the job `build` calls
-# the workflow that does, and holds the registry and the OIDC token for it.
+# What neither `guard`, `changes` nor `register` holds: they neither build nor sign; the job
+# `build` calls the workflow that does, and holds the registry and the OIDC token for it.
 WRITES = re.compile(r"id-token|\bwrite\b")
+# The jobs that run steps, and read.
+READING_JOBS = ("guard", "changes", "register")
 CALLER_PERMISSIONS = {"contents": "read", "packages": "write", "id-token": "write"}
 CALLED = "./.github/workflows/build.yml"
 # spec.image of artifacts/gora/artifact.yaml, the image the called workflow pushes to.
@@ -230,9 +237,10 @@ def guard_problems(document: Document) -> list[str]:
 
 
 def timeout_problems(document: Document) -> list[str]:
-    """A limit on both jobs (TESTING rule 8; the generic test holds it for every workflow)."""
+    """A limit on the jobs that run steps (TESTING rule 8; the generic test holds it for every
+    workflow)."""
     bad = []
-    for name in ("guard", "changes"):
+    for name in READING_JOBS:
         minutes = _job(document, name).get("timeout-minutes")
         if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
             bad.append(f"timeout: {name} has no timeout-minutes")
@@ -240,29 +248,29 @@ def timeout_problems(document: Document) -> list[str]:
 
 
 def environment_problems(document: Document) -> list[str]:
-    """`changes` is the only job with an environment, and it is `gora`."""
+    """`changes` and `register` are the only jobs with an environment, and it is `gora`."""
     found = {
         name: job["environment"]
         for name, job in (document.get("jobs") or {}).items()
         if isinstance(job, dict) and "environment" in job
     }
-    if found != {"changes": "gora"}:
-        return [f"environment: {found!r}, not gora on changes alone"]
+    if found != {"changes": "gora", "register": "gora"}:
+        return [f"environment: {found!r}, not gora on changes and register alone"]
     return []
 
 
 def jobs_problems(document: Document) -> list[str]:
-    """The file holds no job but `guard`, `changes` and `build`, and no `id-token` or `write`
-    appears under `guard` or `changes`: a fourth job, which the checks of the three named would
-    not see, is found. `build` may hold `packages: write` and `id-token: write`, which
-    `permissions` holds to exactly those."""
+    """The file holds no job but `guard`, `changes`, `build` and `register`, and no `id-token` or
+    `write` appears under `guard`, `changes` or `register`: a fifth job, which the checks of the
+    four named would not see, is found. `build` may hold `packages: write` and `id-token: write`,
+    which `permissions` holds to exactly those."""
     jobs = document.get("jobs") or {}
     bad = []
-    if set(jobs) != {"guard", "changes", "build"}:
-        bad.append(f"jobs: {sorted(jobs)}, not guard, changes and build alone")
+    if set(jobs) != {"guard", "changes", "build", "register"}:
+        bad.append(f"jobs: {sorted(jobs)}, not guard, changes, build and register alone")
     bad += [
         f"jobs: {text!r} appears under {name}"
-        for name in ("guard", "changes")
+        for name in READING_JOBS
         for text in _strings(_job(document, name))
         if WRITES.search(text)
     ]
@@ -335,15 +343,22 @@ def _token_step_id(document: Document) -> str:
 
 
 def boundary_problems(document: Document) -> list[str]:
-    """The token is set once, in the env of the step that runs `gora changes`, from the output
-    of the step that makes it; the token of Actions appears nowhere in the parsed file."""
+    """The token is set once in the env of the step that runs `gora changes`, from the output
+    of the step that makes it, and once in the env of the step of `register` that runs
+    `gora register` (which `tests/unit/test_candidate_register.py` holds); the token of Actions
+    appears nowhere in the parsed file."""
     bad = []
     steps = _steps(document, "changes")
     asking = _the_one(steps, _runs("gora changes"))
-    want = [] if asking is None else [f"/jobs/changes/steps/{asking}/env"]
+    registering = _the_one(_steps(document, "register"), _runs("gora register"))
+    want = (
+        []
+        if asking is None or registering is None
+        else [f"/jobs/changes/steps/{asking}/env", f"/jobs/register/steps/{registering}/env"]
+    )
     places = sorted(_places(document))
     if asking is None or places != want:
-        bad.append(f"place: {SETTING} is set at {places}, not only in the env of the step asking")
+        bad.append(f"place: {SETTING} is set at {places}, not only in the env of the steps asking")
     else:
         value = (steps[asking].get("env") or {}).get(SETTING)
         source = "${{ steps." + _token_step_id(document) + ".outputs.token }}"
@@ -445,11 +460,11 @@ def script_problems(document: Document) -> list[str]:
 
 
 def builds_problems(document: Document) -> list[str]:
-    """Nothing in `guard` or `changes` builds, signs or pushes: they ask, and the job `build`
-    calls the workflow that builds."""
+    """Nothing in `guard`, `changes` or `register` builds, signs or pushes: they ask, and the
+    job `build` calls the workflow that builds."""
     return [
         f"builds: {text!r}"
-        for name in ("guard", "changes")
+        for name in READING_JOBS
         for text in _strings(_job(document, name))
         if BUILDS.search(text)
     ]
@@ -501,7 +516,7 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     reading of it reads it."""
     document = _load(_real())
     assert document["name"] == "Candidate"
-    assert set(document["jobs"]) == {"guard", "changes", "build"}
+    assert set(document["jobs"]) == {"guard", "changes", "build", "register"}
     assert _job(document, "build")["uses"] == CALLED
     steps = _steps(document, "changes")
     for match in (
@@ -515,9 +530,16 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
         assert len(_indexes(steps, match)) == 1
     asking = _the_one(steps, _runs("gora changes"))
     assert asking is not None
-    assert list(_places(document)) == [f"/jobs/changes/steps/{asking}/env"]
+    registering = _the_one(_steps(document, "register"), _runs("gora register"))
+    assert registering is not None
+    assert list(_places(document)) == [
+        f"/jobs/changes/steps/{asking}/env",
+        f"/jobs/register/steps/{registering}/env",
+    ]
     assert len(list(_strings(document))) > 30
-    assert len(list(_scripts(document))) == 4  # the guard, versions, the sync, the question
+    # the guard; versions, the sync and the question of `changes`; versions, the sync and the
+    # dry run of `register`
+    assert len(list(_scripts(document))) == 7
     assert _guard_exit(next(_scripts(document)), MAIN) == 0
     assert _guard_exit(next(_scripts(document)), "refs/heads/other") == 1
     assert len(CHECKS) == len({check.__name__ for check in CHECKS})
@@ -526,10 +548,19 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
 # --- each statement is shown red on a defect of its class ----------------------------------
 
 
+# The line that opens the job `register`, the last of the file. The job repeats the anchors of
+# the jobs before it (the environment, the limit, the token inputs, the clone, the sync), so a
+# defect of this file's table changes the text before it, where each anchor appears once, and
+# keeps the job as it is: the job's own defects are tests/unit/test_candidate_register.py's.
+REGISTER_JOB = "\n  register:\n"
+
+
 def _replace(old: str, new: str) -> Callable[[str], str]:
     def defect(text: str) -> str:
-        assert text.count(old) == 1, f"{old!r} is not in the workflow exactly once"
-        return text.replace(old, new)
+        before, opens, job = text.partition(REGISTER_JOB)
+        assert opens, "the workflow has no job register"
+        assert before.count(old) == 1, f"{old!r} is not in the workflow exactly once"
+        return before.replace(old, new) + opens + job
 
     return defect
 
