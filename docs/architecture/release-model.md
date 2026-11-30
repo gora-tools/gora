@@ -444,7 +444,7 @@ review hold it.
 | L4 | `main` is always promotable: unfinished work is behind flags; a red `main` is fixed forward. | connect contract; review | ADR-022 §1, §4 | contract |
 | L5 | A feature branch produces no artifact: nothing built from it is registered, tagged or promoted, or pushed where candidates come from. | GORA refuses a digest whose provenance, or whose builder's certificate, names a ref other than `main` | ADR-022 §4 | planned |
 | L6 | A merged branch is deleted. GORA deletes its own `gora/*` branches; unmerged branches past the policy's age are reported, never deleted. | repository setting (connect check); GORA | ADR-022 §13 | on the host: the repository deletes head branches after merge; the connect check, GORA's deletion of its `gora/*` branches and the report of unmerged branches planned |
-| L7 | GORA never builds. The project's CI builds each candidate once and hands over a digest with provenance. | GORA has no build operation; evidence check (ADR-018) | ADR-001, ADR-022 §3 | by design; the evidence check is built (`gora.services.evidence`), and no command calls it yet |
+| L7 | GORA never builds. The project's CI builds each candidate once and hands over a digest with provenance. | GORA has no build operation; evidence check (ADR-018) | ADR-001, ADR-022 §3 | by design; the evidence check is built (`gora.services.evidence`), and `gora register --dry-run` calls it |
 | L8 | A candidate is a commit on `main` whose declared inputs differ from those of the artifact's newest registered candidate or, while it has none, a commit merged after its declaration that changes more than release files. Release files are never inputs. | policy validation; GORA | ADR-022 §4, ADR-026 §9 | planned |
 | L9 | An artifact does not carry its version; it carries its source commit (`org.opencontainers.image.revision`). | GORA refuses a digest whose revision is not the source commit | ADR-022 §3 | GORA's own image in force (CI `assemble` refuses an index without its revision); refusal of a digest planned |
 | L10 | Only GORA creates version tags: `vX.Y.Z-rc` on the source commit when it registers a candidate, in the first-parent order of `main`, never on an older commit after a newer one; and `vX.Y.Z` on the same source commit when that version first enters `prod`. A tag never moves. | tag rulesets `protect-release-tags` (no update, no deletion, no bypass) and `release-tags-creation` (creation, with GORA's machine identity its only bypass); GORA | ADR-018 §7, ADR-022 §6, ADR-024 §2, §10 | on the host: no update or deletion, and no creation by any identity but GORA's; planned: GORA's tagging |
@@ -457,10 +457,10 @@ review hold it.
 | L17 | Every change to what `prod` holds is one commit on `main` that adds, deletes or changes the content of an entry under `state/prod/`, tagged `prod/YYYY.MM.DD.N`. A state tag never moves. | GORA; tag rulesets `protect-state-tags` (no update, no deletion, no bypass) and `state-tags-creation` (creation, with GORA's machine identity its only bypass) | ADR-022 §9, ADR-026 §8 | on the host: no update or deletion of state tags, and no creation by any identity but GORA's; planned: tagging |
 | L18 | A rollback is a forward promotion to a digest the stage held before and that is not rejected: one artifact (A) or a platform state (B). It rejects the version it leaves (A) or the versions the request names (B). History is never rewritten. | GORA refuses any other target | ADR-018 §4, ADR-022 §10, ADR-023 §10, ADR-024 §6, ADR-025 §3 | planned |
 | L19 | A hotfix is an ordinary pull request to `main`, promoted through the same stages. | follows from L1 and L12 | ADR-022 §1 | follows; L1 and L12 are planned |
-| L20 | No release train: no schedules, windows, freezes or batches. A version moves when it is eligible, its turn in the stage has come and its gate is met. | GORA has no such feature; the policy schema refuses such fields | ADR-022 §12, ADR-024 §10 | by design; the policy schema exists and has no such field (`gora.tools/v1alpha1`, which refuses unknown fields), and only `gora changes` loads it (section 13) |
-| L21 | GORA has no dependencies between artifacts and no kinds of artifact: a migration is an artifact like any other. Whether versions work together, and in what order they reach a stage, is the project's. | GORA has no such feature; the policy schema has no field for it | ADR-022 §11, ADR-025 §1, §4 | by design; the policy schema exists and has no field for it (`gora.tools/v1alpha1`), and only `gora changes` loads it (section 13) |
+| L20 | No release train: no schedules, windows, freezes or batches. A version moves when it is eligible, its turn in the stage has come and its gate is met. | GORA has no such feature; the policy schema refuses such fields | ADR-022 §12, ADR-024 §10 | by design; the policy schema exists and has no such field (`gora.tools/v1alpha1`, which refuses unknown fields), and only `gora changes` and `gora register --dry-run` load it (section 13) |
+| L21 | GORA has no dependencies between artifacts and no kinds of artifact: a migration is an artifact like any other. Whether versions work together, and in what order they reach a stage, is the project's. | GORA has no such feature; the policy schema has no field for it | ADR-022 §11, ADR-025 §1, §4 | by design; the policy schema exists and has no field for it (`gora.tools/v1alpha1`), and only `gora changes` and `gora register --dry-run` load it (section 13) |
 | L22 | GORA acts on a code host only as its own machine identity there (on GitHub, its GitHub App): never a person's token, the narrowest scope the host allows, a credential that expires, the secret only where GORA's writes run (the release repository's pipeline, from `main` only, or GORA's server). | connect check; a read or a write refuses a token of a user account; a write refuses without that identity | ADR-022 §14, ADR-023 §7, §11 | on the host: GORA's App and its `main`-only environment exist, the secret reaches only `main`, and the ruleset `gora-branches` lets only the App create, update or delete a `gora/**` branch; built: a read or a write refuses a token of a user account, in the GitHub core, and any installation token passes, since GORA does not tell its App's token from another (ADR-022 §14); built: the job `changes` of `.github/workflows/candidate.yml` makes the App's token, narrowed to read, and hands it to `gora changes`, and a test of the file holds the token's source (it runs on every push to `main`, since the merge of #184); planned: the connect check, and a write that refuses without that identity |
-| L23 | Policy cannot switch a law off; a change of policy that would break one is refused by GORA's required status, and a project whose policy breaks one is not connected. | policy schema validation; GORA's required status | ADR-022 §15, ADR-026 §13 | planned; the policy schema exists (`gora.tools/v1alpha1`), and only `gora changes` loads the tree, and refuses one that does not hold; it enforces nothing on a change of policy (section 13) |
+| L23 | Policy cannot switch a law off; a change of policy that would break one is refused by GORA's required status, and a project whose policy breaks one is not connected. | policy schema validation; GORA's required status | ADR-022 §15, ADR-026 §13 | planned; the policy schema exists (`gora.tools/v1alpha1`), and only `gora changes` and `gora register --dry-run` load the tree, and refuse one that does not hold; it enforces nothing on a change of policy (section 13) |
 | L24 | No artifact stalls unseen: every artifact in every stage is in exactly one state, the first that applies. GORA opens each next promotion itself: into an `approval` stage the oldest offered version once it is eligible, into an `auto` stage the newest eligible version; a person may ask for any eligible version. After a rollback GORA opens nothing for the artifacts it moved until a person asks. | GORA's stage loop, on events and as a periodic reconciliation; `gora status` | ADR-023 §8, §9, ADR-024 §4, §6, §10, ADR-026 §14 | planned |
 | L25 | Every change to policy is its owners' decision. A pull request that changes the policy, the code-owner file or a declaration is decided, path by path, by the owners the base branch names (the release owners for a path with none): an owner reviewed exactly that change, approving it or, as the one who opened it, with an `/approve` review, and no owner asks for changes. | GORA's required status | ADR-026 §13 | planned |
 
@@ -524,7 +524,8 @@ built yet, and how the gap is held until it is:
   build (ADR-011). None is a candidate, since GORA registered none (ADR-024 section 9), and no
   version tag is pushed by hand any more: only GORA creates them (L10). In the model the build
   runs on `main` and GORA creates the annotated tag `vX.Y.Z-rc`: the build exists (`build.yml`,
-  below), registration does not, so nothing registers a candidate of GORA.
+  below), registration's write does not: `gora register --dry-run` computes the registration and
+  writes nothing, so nothing registers a candidate of GORA.
 - GORA's own release files exist: `release-policy.yaml` (`dev` auto, `staging` and `prod`
   approval, `smoke` in each), `artifacts/gora/artifact.yaml` (initial version `0.2.1-rc`) and
   `.github/CODEOWNERS`; `release-manifest.yaml`, the code of v0.1 and its schema are deleted
@@ -532,33 +533,35 @@ built yet, and how the gap is held until it is:
   with GORA's first write (ADR-008). The builder the policy names, the reusable workflow
   `build.yml`, exists (below). The attester the policy names, the reusable workflow
   `attest.yml`, and the reporter `app/gora-verify` do not exist yet.
-- Only `gora changes` reads release files (the entry on the CLI below); GORA's required status
-  and registration do not yet. Until GORA's required status checks L25, the maintainer decides
-  every change to a path `.github/CODEOWNERS` names with an `/approve` review before merging it
-  (ADR-026 section 16). The strict YAML 1.2 loader, the canonical writer and the policy digest
+- Only `gora changes` and `gora register --dry-run` read release files (the entry on the CLI
+  below); GORA's required status and registration's write do not yet. Until GORA's required
+  status checks L25, the maintainer decides every change to a path `.github/CODEOWNERS` names
+  with an `/approve` review before merging it (ADR-026 section 16). The strict YAML 1.2 loader, the canonical writer and the policy digest
   (ADR-026 sections 10 and 15), the models of `gora.tools/v1alpha1` with the rules each file
   holds on its own and their published schemas (sections 4 to 7 and 11), and the input glob
   matcher, with the removal of the release paths from every input set (section 9), exist in
   `gora.domain.release_repository` and `contracts/schemas/v1alpha1/`, and the rules between the
   policy, the declarations, the state files and the rejections of one commit exist in the same
-  package. `gora changes` loads the files of the head it judges at (`--head`, else the host's
-  head of `main`; ADR-026 section 9) as one tree with them, and refuses a tree that does not
-  hold; no other command uses them. The code-owner file's rules, and the
+  package. `gora changes` and `gora register --dry-run` load the files of the head they judge at
+  (`--head`, else the host's head of `main`; ADR-026 section 9) as one tree with them, and refuse
+  a tree that does not hold; no other command uses them. The code-owner file's rules, and the
   rules of policy that compare two commits or need history or the host, are not built.
 - The computation of a candidate's version from the previous candidate's and the messages of
   the commits since it (ADR-024 section 1) exists in `gora.domain.release.versions`, and which
   commit is a candidate, which commits count and the first candidate's version in
   `gora.domain.release.candidates`. The history is read by the Git adapter below and the tags by
   the GitHub reader after it; `gora changes` uses them to say which artifacts a commit is a
-  candidate of. Registration is not built, and no other command uses them.
+  candidate of, and `gora register --dry-run` to compute the version of a registration, which it
+  writes nowhere. Registration's write is decided, not built, and no other command uses them.
 - The evidence rules exist in `gora.domain.evidence`: provenance in the one form GORA accepts,
   `workflow/v1`, its binding to the declaration, the host's repository identifier and the
   image's revision, and for a Sigstore identity to the builder's certificate, and the build
   level it gives (ADR-018 sections 2 and 3); the binding of a CI signer's certificate to its
   role (ADR-027 section 7). The Sigstore adapter feeds them: `gora.adapters.sigstore` verifies a
   bundle of the public instance offline, from a trusted root GORA pins, and returns its payload
-  and its certificate's fields (ADR-005, ADR-006). No command uses the rules or the adapter yet:
-  registration will. Decided, not built: a bundle of GitHub's instance (`sigstore: github`) and
+  and its certificate's fields (ADR-005, ADR-006). `gora register --dry-run` uses the rules and
+  the adapter, and writes nothing; registration's write is decided, not built. Decided, not
+  built: a bundle of GitHub's instance (`sigstore: github`) and
   a signature by a `publicKey`, which the library does not verify (ADR-005).
 - The evidence check is built in `gora.services.evidence` (ADR-018 sections 2 and 4, ADR-027
   sections 6 and 7): from a candidate's index digest it reads the index and the bundles of the
@@ -572,24 +575,28 @@ built yet, and how the gap is held until it is:
   an SBOM only the form of ADR-027 section 6. Every refusal is an `EvidenceError`, and its one
   result is a `VerifiedCandidate`, which only it makes, with the lowest build level among the
   provenances. A builder that is a `publicKey` is refused by name, and the time window of
-  ADR-027 section 7 is not checked. No command calls it yet: registration will.
+  ADR-027 section 7 is not checked. `gora register --dry-run` calls it and writes nothing;
+  registration's write is decided, not built.
 - A read-only Git adapter exists in `gora.adapters.git` (ADR-006): a commit with its message
   and changed paths, the first-parent history of a commit after another, each commit the
   same, the paths two commits differ in, a commit's blobs under given paths, and the commit that
-  added a file (`added_at`), every object compared with its name. `gora changes` reads through it
-  and no other command does; the release image carries the git it runs (ADR-011).
+  added a file (`added_at`), every object compared with its name. `gora changes` and
+  `gora register --dry-run` read through it and no other command does; the release image carries
+  the git it runs (ADR-011).
 - A read-only GitHub reader exists in `gora.adapters.github` (ADR-006), serving the port
   `CodeHost` (`gora.services.code_host`): the host's id of a repository, the head of a branch,
   the names of the tags under an artifact's prefix and a version tag's commit and message, each
   answer checked against what was asked, on the bounded request that the writer and the Slack
   adapter share, which bounds every request. Linking what it reads to the rules of
-  `gora.domain.release.tags` is built in `gora changes` alone, which reads through the port with
-  `GORA_GITHUB_TOKEN`; no other command uses the reader.
+  `gora.domain.release.tags` is built in `gora.services.candidacy` alone, which `gora changes` and
+  `gora register --dry-run` call, and which read through the port with `GORA_GITHUB_TOKEN`; no
+  other command uses the reader.
 - A read-only registry adapter exists in `gora.adapters.ghcr` (ADR-006), serving the port
   `Registry` (`gora.services.registry`): a manifest by digest, and the Sigstore bundles attached
   to a digest, read from the referrers fallback tag, on GHCR and for a public package only, each
   answer checked against its digest; a blob's one redirect, to GHCR's storage, is followed
-  without a token. No command uses it yet. Decided, not built: its writes, a registry tag on a
+  without a token. `gora register --dry-run` uses it, through the port, and writes nothing.
+  Decided, not built: its writes, a registry tag on a
   digest and GORA's verification summaries (ADR-018 section 7, ADR-027 section 2), a registry
   other than GHCR, and a credential for a private package.
 - The scan of the release image is built (ADR-011, the entry "the image scan is wired"): every
@@ -621,7 +628,9 @@ built yet, and how the gap is held until it is:
   asks (the next entry). The
   change log and the rc tag's message, with the trailer GORA reads back (ADR-027 sections 1
   and 4), exist in `gora.domain.release.changelog` and `gora.domain.release.tags`; no tag is
-  created, `gora changes` reads the trailer back, and no other command uses them.
+  created; `gora changes` reads the trailer back, `gora register --dry-run` writes the message it
+  would give the tag and reads the trailer of the newest candidate's tag, and no other command
+  uses them.
 - The workflow that builds a candidate exists: the reusable workflow `.github/workflows/build.yml`,
   whose identity `build.yml@refs/heads/main` is the builder `gora-build` of `release-policy.yaml`,
   called by the job `build` of `.github/workflows/candidate.yml` on a push to `main` when the
@@ -648,16 +657,28 @@ built yet, and how the gap is held until it is:
   `ghcr.io/gora-tools/gora` is public, since 2026-11-27, so no credential is needed to read the
   image. GHCR keeps each digest's bundles behind the referrers fallback tag `sha256-<digest>` and
   answers `404` to the OCI 1.1 referrers API (measured anonymously on 2026-11-27); the registry
-  adapter reads them and the Sigstore adapter verifies them (ADR-006); no command uses either
-  yet: registration will.
-- The CLI has `gora version` and `gora changes`, and the HTTP API only `/healthz`; the other
-  commands of section 11 and the stage loop are decided, not built. `gora changes` is built for a
-  project whose code and release files share one repository (`S == R`): it reads the clone in the
-  working directory and the code host's state, writes nothing and creates no journal, and its
-  `--output json` body has a published schema (`contracts/schemas/api/v1/changes.json`). Decided,
-  not built: the separate shape, a source repository other than the release repository, which it
-  refuses by name (ADR-026 section 9); its API route, since the server holds no clone and the Git
-  adapter reads a full local clone only (ADR-006). The job that runs it is built: the job
+  adapter reads them and the Sigstore adapter verifies them (ADR-006); `gora register --dry-run`
+  uses both and writes nothing, and registration's write is decided, not built. The dry run on
+  this build is the end-to-end test `tests/integration/test_register.py`: the history up to the
+  commit the run built, its release files, the recorded index and bundles and the real Sigstore
+  adapter give the outcome `create` at Build L3, the tag `v<initialVersion>` on that commit and
+  its message.
+- The CLI has `gora version`, `gora changes` and `gora register --dry-run`, and the HTTP API only
+  `/healthz`; the other commands of section 11 and the stage loop are decided, not built, and so
+  is the write of `gora register`. `gora register ARTIFACT --digest D --dry-run [--head HEAD]`
+  computes the whole registration, the version, the rc tag, its message and the build level of
+  the evidence (ADR-018, ADR-024 section 1), and writes nothing: no tag, no registry write, no
+  journal, no post. `--dry-run` is a required option until the write is built: a call without it
+  is a usage error. Its `--output json` body has a published schema
+  (`contracts/schemas/api/v1/register.json`), and its API route, `POST artifacts/{a}/candidates`
+  with `validate_only`, waits for the server's clones as `changes`'s does. Both commands are
+  built for a project whose code and release files share one repository (`S == R`). `gora changes`
+  reads the clone in the working directory and the code host's state, writes nothing and creates
+  no journal, and its `--output json` body has a published schema
+  (`contracts/schemas/api/v1/changes.json`). Decided, not built: the separate shape, a source
+  repository other than the release repository, which both commands refuse by name (ADR-026
+  section 9); the API route of `gora changes`, since the server holds no clone and the Git
+  adapter reads a full local clone only (ADR-006). The job that runs `gora changes` is built: the job
   `changes` of `.github/workflows/candidate.yml` runs on every push to `main`, in the environment
   `gora`, makes the App's installation token narrowed to read (ADR-022 section 14) and asks
   `gora changes --output json`
@@ -678,8 +699,8 @@ built yet, and how the gap is held until it is:
   `main` reaches (L22), and rulesets let it alone create version tags and state tags and write
   `gora/*` branches (L10, L17, L22). It has created no tag and no branch in `gora`, and one tag,
   `v0.0.1-rc`, in `gora-tools/gora-sandbox` by the rehearsal, and no command of GORA writes to
-  the code host: `gora changes` reads it with `GORA_GITHUB_TOKEN`, an installation
-  token; a token of a user account is refused. The GitHub writer has `create_tag` (ADR-006): it
+  the code host: `gora changes` and `gora register --dry-run` read it with `GORA_GITHUB_TOKEN`,
+  an installation token; a token of a user account is refused. The GitHub writer has `create_tag` (ADR-006): it
   writes exactly the name, commit and message it is given, reads the tag first and never moves
   one; no command calls it and no tag has been made in `gora`. The first is rehearsed on a sandbox
   repository with the same rulesets before registration makes one. The rehearsal's first run

@@ -89,6 +89,11 @@ HOSTILE = {
 # The one value an argv element or an environment variable cannot hold.
 NOT_ARGV = {"nul"}
 
+# A digest ``gora register`` accepts, and two messages its tests share with ``changes``.
+DIGEST = "sha256:" + "ab" * 32
+EXTRA = "Got unexpected extra argument(s) ({v})"
+OUTPUT = "--output is text or json"
+
 # A Select Graphic Rendition sequence: colour and weight, the only escape output carries.
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 # Unicode general categories the CLI must never print raw: controls, format characters,
@@ -207,6 +212,17 @@ def test_value_renders_literally(
         # The refusals of the command's own values name the rule and never quote the value.
         (["changes", "--output", "{v}"], "--output is text or json"),
         (["-p", "github.com/acme/mono", "changes", "{v}"], "COMMIT must be a git object name"),
+        # ``gora register``: the parser's own errors, and the refusals of its values, which come
+        # before any setting is read and never quote the value.
+        (["register", "api", "--digest", DIGEST, "--dry-run", "{v}"], EXTRA),
+        (["register", "--x{v}"], "No such option: --x{name}"),
+        (["register", "api", "--digest", DIGEST, "--dry-run", "--output", "{v}"], OUTPUT),
+        (["register", "{v}", "--digest", DIGEST, "--dry-run"], "ARTIFACT must be a lowercase DNS"),
+        (["register", "api", "--digest", "{v}", "--dry-run"], "--digest must be sha256:"),
+        (
+            ["register", "api", "--digest", DIGEST, "--dry-run", "--head", "{v}"],
+            "--head must be a git object name",
+        ),
     ],
     ids=[
         "extra-argument",
@@ -216,6 +232,12 @@ def test_value_renders_literally(
         "changes-unknown-option",
         "changes-output",
         "changes-commit",
+        "register-extra-argument",
+        "register-unknown-option",
+        "register-output",
+        "register-artifact",
+        "register-digest",
+        "register-head",
     ],
 )
 @pytest.mark.parametrize(

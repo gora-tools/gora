@@ -12,6 +12,7 @@
 **Amended:** 2026-10-20 — the head of `gora changes` is the host's (ADR-006)
 **Amended:** 2026-11-15 — `gora changes`: the project and the clone are given, and "after its declaration" is decided
 **Amended:** 2026-11-28 — `gora changes --head`: candidate.yml gives the pushed commit as the head
+**Amended:** 2026-11-29 — the refusal of a builder's source ref other than `main` is built in the evidence check
 
 ---
 
@@ -513,7 +514,8 @@ writtenBy: 0.3.0
   as `candidate.yml` gives them, that check refuses nothing, and L1 is held elsewhere: the job
   `guard` of `candidate.yml` lets only `refs/heads/main` ask, and registration refuses a build
   whose builder's certificate names a source ref other than `refs/heads/main`
-  (`1.3.6.1.4.1.57264.1.14`, L5; decided, registration is not built). `gora register` checks L8
+  (`1.3.6.1.4.1.57264.1.14`, L5; built in the evidence check, which `gora register --dry-run`
+  runs; the write of registration is decided, not built). `gora register` checks L8
   again before it registers, since a declaration may change between the two.
 
 ### 10. Strict parsing and canonical writing

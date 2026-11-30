@@ -30,6 +30,7 @@ restored (correction)
 **Amended:** 2026-11-28 — a host's error text is shown on one line (ADR-017)
 **Amended:** 2026-11-28 — the Sigstore adapter verifies a bundle offline from a pinned root (ADR-005)
 **Amended:** 2026-11-29 — the Sigstore adapter's port is the evidence check's `BundleVerifier`
+**Amended:** 2026-11-29 — `gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`
 
 ---
 
@@ -647,7 +648,9 @@ Verifies a Sigstore bundle of the public instance, offline, from a trusted root 
 the evidence check of registration (ADR-018 section 4, ADR-027 section 7). Built in
 `gora.adapters.sigstore` on sigstore-python (ADR-005). Its port is its consumer's, as `Registry`
 and `CodeHost` are: `BundleVerifier`, owned by the evidence check in `gora.services.evidence`.
-No command calls either yet: registration will.
+`gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`, and the
+registry adapter through `Registry`; it writes nothing, and the write of registration is decided,
+not built.
 
 Operation: `SigstoreVerifier().verify(bundle, signers=...)`. Input: a bundle's bytes, as the
 registry adapter returns them, and the Sigstore identities the policy names for the role

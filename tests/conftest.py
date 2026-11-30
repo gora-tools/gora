@@ -421,6 +421,7 @@ NOT_TEST_MODULES = frozenset({"__init__.py", "conftest.py"})
 NOT_TEST_FILES = frozenset(
     {
         "tests/audit_fakes.py",
+        "tests/registration_fakes.py",
         "tests/fixtures/github/rehearse_tags.py",
     }
 )

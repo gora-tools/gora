@@ -2,8 +2,9 @@
 
 ``AuditLogger`` emits each event on the ``gora.audit`` logger. Nothing here runs at
 import time: a mutating command attaches a ``Journal`` to that logger, lazily, and
-detaches it when the command ends. No command does until ``gora register``
-(release-model section 13). The API process never attaches one.
+detaches it when the command ends. No command does until registration's write, which comes
+after ``gora register --dry-run``, a command that only reads (release-model section 13). The API
+process never attaches one.
 
 A process that runs without a person, the release repository's pipeline and GORA's server,
 writes the journal to standard error instead: ``GORA_AUDIT_LOG=-`` selects the ``Stream``

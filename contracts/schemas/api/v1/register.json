@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "BuildLevel": {
+      "description": "The SLSA build level a provenance gives: SLSA_BUILD_LEVEL_2 or SLSA_BUILD_LEVEL_3.",
+      "enum": [
+        "SLSA_BUILD_LEVEL_2",
+        "SLSA_BUILD_LEVEL_3"
+      ],
+      "title": "BuildLevel",
+      "type": "string"
+    },
+    "RegisteredCandidate": {
+      "additionalProperties": false,
+      "description": "The newest registered candidate of an artifact: its rc version and the commit its rc tag names.",
+      "properties": {
+        "commit": {
+          "description": "must be a git object name: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits",
+          "maxLength": 64,
+          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "version": {
+          "description": "must be an rc version, MAJOR.MINOR.PATCH-rc (SemVer 2.0.0 core, no leading zeros), at most 128 characters",
+          "maxLength": 128,
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)-rc$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "commit"
+      ],
+      "title": "RegisteredCandidate",
+      "type": "object"
+    }
+  },
+  "$id": "https://gora.tools/schemas/api/v1/register.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The registration of a build, computed and not written: the body of `gora register --dry-run --output json`. outcome is create, when the rc tag would be made with this message at this commit, or present, when the commit's tag exists and records this digest: then tag, version and message are the existing tag's and level is null, since no evidence is checked again. level is the lowest build level among the provenances of the build. registered is the newest registered candidate of the artifact, the one this follows, or the candidate itself for present, and null while there is none. Every field is present.",
+  "properties": {
+    "artifact": {
+      "description": "must be a lowercase DNS label (a-z, 0-9, -), letter first, letter or digit last, at most 63 characters, as a stage name",
+      "maxLength": 63,
+      "pattern": "^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+      "title": "Artifact",
+      "type": "string"
+    },
+    "commit": {
+      "description": "must be a git object name: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits",
+      "maxLength": 64,
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+      "title": "Commit",
+      "type": "string"
+    },
+    "digest": {
+      "description": "must be sha256: followed by exactly 64 lowercase hex digits",
+      "maxLength": 71,
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "level": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BuildLevel"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "message": {
+      "title": "Message",
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "create",
+        "present"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "project": {
+      "description": "must be github.com/<owner>/<name> in lower case: an owner of letters and digits with single hyphens inside (at most 39), and a name of letters, digits, '.', '_' and - (at most 100), not . or .., not ending in .git",
+      "maxLength": 151,
+      "pattern": "^github\\.com/[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/[a-z0-9._-]{1,100}$",
+      "title": "Project",
+      "type": "string"
+    },
+    "registered": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RegisteredCandidate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tag": {
+      "description": "must be a version tag: the artifact's tag prefix, v and an rc version, at most 193 characters",
+      "maxLength": 193,
+      "title": "Tag",
+      "type": "string"
+    },
+    "version": {
+      "description": "must be an rc version, MAJOR.MINOR.PATCH-rc (SemVer 2.0.0 core, no leading zeros), at most 128 characters",
+      "maxLength": 128,
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)-rc$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "artifact",
+    "digest",
+    "commit",
+    "version",
+    "tag",
+    "outcome",
+    "level",
+    "message",
+    "registered"
+  ],
+  "title": "GORA register, API v1",
+  "type": "object"
+}

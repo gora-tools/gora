@@ -37,7 +37,7 @@ class AuditLogger:
 
         The event is emitted as a single JSON line on the ``gora.audit``
         logger, where the journal sink (``gora.audit.sink``) picks it up once a
-        mutating command attaches it; no command does until ``gora register``.
+        mutating command attaches it; no command does until registration's write.
         The event dict is also returned so callers (and tests) can inspect
         exactly what was recorded.
         """
