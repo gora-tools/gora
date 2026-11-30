@@ -650,7 +650,7 @@ def test_gora_s_first_live_build_registers_at_its_initial_version_with_its_messa
         f"Policy digest: {policy}\n"
         "\n"
         "Other changes:\n"
-        "- build, sign and attest the candidate on push to main (#186) (build) b7381742aef7\n"
+        "- build: build, sign and attest the candidate on push to main (#186) b7381742aef7\n"
         "\n"
         f"Gora-candidate: gora {version} {OWN_INDEX}\n"
     )

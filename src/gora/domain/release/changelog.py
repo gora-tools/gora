@@ -10,8 +10,9 @@ so, whatever its type; otherwise a feature when its type is ``feat`` and a fix w
 ``fix``, in any case. A subject that does not conform goes to the last group as it is.
 
 Each group is a line that names it, ``Breaking changes:``, ``Features:``, ``Fixes:`` or
-``Other changes:``, then one line per commit: ``- ``, the description, `` (<scope>)`` when it
-has one, and the first 12 hexadecimal digits of the commit. A group with no commit is left out;
+``Other changes:``, then one line per commit: ``- ``, the scope and ``: `` when it has one, the
+description, and the first 12 hexadecimal digits of the commit (``- <scope>: <description>
+<12 hex>``). A group with no commit is left out;
 one blank line separates two groups, and every line ends with ``\\n``. Plain text that reads as
 Markdown, with no line that begins with ``#``: ``git tag`` strips such a line from a message by
 default. No author: nothing in Git names a person (ADR-023 section 6).
@@ -68,8 +69,9 @@ def _line(commit: Commit) -> str:
     read = subject(commit.message)
     description = _NOT_TEXT.sub("\ufffd", read.description)
     words = [description] if description else []
+    words.append(commit.sha[:12])
+    text = " ".join(words)
     if read.scope is not None:
         scope = _NOT_TEXT.sub("\ufffd", read.scope)
-        words.append(f"({scope})")
-    words.append(commit.sha[:12])
-    return "- " + " ".join(words)
+        return f"- {scope}: {text}"
+    return f"- {text}"
