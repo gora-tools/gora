@@ -1426,7 +1426,10 @@ DEFECTS: list[Defect] = [
     (
         "the-caller-cancels-a-build",
         "candidate",
-        _replace("      cancel-in-progress: false\n", "      cancel-in-progress: true\n"),
+        _replace(
+            CALLER_CONCURRENCY,
+            CALLER_CONCURRENCY.replace("cancel-in-progress: false", "cancel-in-progress: true"),
+        ),
         ["caller"],
     ),
     (

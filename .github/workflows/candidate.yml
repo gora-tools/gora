@@ -181,7 +181,9 @@ jobs:
     environment: gora
     permissions:
       contents: read
-    concurrency: {group: register-gora, cancel-in-progress: false}
+    concurrency:
+      group: register-gora
+      cancel-in-progress: false
     steps:
       # The same clone as `changes` takes: the whole history, and no credential left in it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
