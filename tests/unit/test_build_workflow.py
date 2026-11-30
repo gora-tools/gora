@@ -707,12 +707,13 @@ def test_the_build_workflow_holds_its_shape() -> None:
 
 def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     """A check that finds nothing is a gate that cannot fail: each thing is there, and the
-    reading of it reads it."""
+    reading of it reads it. The caller has four jobs: the guard, `changes`, `build` and
+    `register`, of which this file holds the call."""
     files = _real()
     parsed = parse(files)
     assert parsed.build["name"] == "Build"
     assert set(_jobs(parsed.build)) == set(JOBS)
-    assert set(_jobs(parsed.candidate)) == {"guard", "changes", "build"}
+    assert set(_jobs(parsed.candidate)) == {"guard", "changes", "build", "register"}
     steps = _build_steps(parsed)
     for match in (
         _uses("./.github/actions/build-image"),

@@ -6,36 +6,41 @@ name: Candidate
 # read, and hands it to that one command as GORA_GITHUB_TOKEN (ADR-022 section 14). After it,
 # the job build calls build.yml when the answer names gora (ADR-022 section 4: ask, then build),
 # on a push only, since GORA's provenance form requires one (L5), and with no App token, no
-# environment and no secret of its own. A person may start the workflow from main with
-# workflow_dispatch, which asks and builds nothing; a pull request never does, since a pull
-# request holds no secret and must never reach the environment `gora`.
+# environment and no secret of its own. After the build, the job `register` dry-runs the
+# registration of the digest the build made, as the same App, with a token of its own narrowed
+# to read: it shows the version, the tag and the message GORA would register, or the refusal,
+# and writes nothing. A person may start the workflow from main with workflow_dispatch, which
+# asks and builds and registers nothing; a pull request never does, since a pull request holds
+# no secret and must never reach the environment `gora`.
 #
 # Why a job of this caller and not of build.yml: build.yml is the reusable workflow a project
 # calls and the builder identity release-policy.yaml names, and the App's key must stay out of
 # its jobs. The token's source is the one thing GORA cannot check, since the core passes any
 # installation token (ADR-006, the note on the reader's token); this file is where it is
-# decided: its job `changes` is the only job of this file that mints the App's token, and
-# tests/unit/test_candidate.py holds that the token reaches the command from the step that
-# mints it, and from nowhere else. rehearsal.yml mints one too, for a write to
-# gora-tools/gora-sandbox alone, until the Milestone 3 exit.
+# decided: its jobs `changes` and `register` are the only jobs of this file that mint the App's
+# token, each its own, for its own command (ADR-023 section 11: a token for each operation), and
+# tests/unit/test_candidate.py and tests/unit/test_candidate_register.py hold that the token
+# reaches each command from the step that mints it, and from nowhere else. rehearsal.yml mints
+# one too, for a write to gora-tools/gora-sandbox alone, until the Milestone 3 exit.
 #
 # The risk this accepts: the App's private key can create version and state tags and write
-# gora/* branches, and every step of the job `changes` can read it, because the runner holds
-# every secret a job references for the whole job. The order of the steps changes none of
-# that: the token is minted last before its use only to shorten its life. What the job runs is
-# the code of a commit already on main, its dependencies locked by hash in uv.lock, three
+# gora/* branches, and every step of the jobs `changes` and `register` can read it, because the
+# runner holds every secret a job references for the whole job. The order of the steps changes
+# none of that: the token is minted last before its use only to shorten its life. What the jobs
+# run is the code of a commit already on main, its dependencies locked by hash in uv.lock, three
 # third-party actions pinned by commit, and an environment that only main reaches. The risk ends
-# when the key moves to a signer and the job holds none (ADR-023 section 11).
+# when the key moves to a signer and the jobs hold none (ADR-023 section 11).
 #
-# The job `changes` never uses the token of Actions: no `github.token`, no `secrets.GITHUB_TOKEN`.
-# The job build passes no secret: the login to GHCR in build.yml is the run's own token.
+# The jobs `changes` and `register` never use the token of Actions: no `github.token`, no
+# `secrets.GITHUB_TOKEN`. The job build passes no secret: the login to GHCR in build.yml is the
+# run's own token.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-# Nothing by default; the jobs `changes` and build ask for what they need.
+# Nothing by default; the jobs `changes`, build and `register` ask for what they need.
 permissions: {}
 
 jobs:
@@ -62,7 +67,8 @@ jobs:
     needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The one job of this file with an environment: the App's variable and key are its.
+    # With `register`, one of the two jobs of this file with an environment: the App's variable
+    # and key are each one's, for its own token.
     environment: gora
     permissions:
       contents: read
@@ -151,3 +157,104 @@ jobs:
     concurrency:
       group: candidate-build
       cancel-in-progress: false
+
+  # The dry run of the registration of the candidate `build` made: `gora register` as the App,
+  # with a token of this job's own, narrowed to read (ADR-023 section 11). It needs `build` and
+  # names no status function, so when `build` is skipped, the commit is no candidate of gora and
+  # this job is skipped with it, which is the answer and never a red run; when `build` fails, it
+  # does not run. The digest is the index build.yml outputs: the one candidate that was built, and
+  # no other. The command computes the registration and writes nothing, and no group serialises
+  # it. A refusal is a red run, by design: a registration refused on a real candidate of GORA is
+  # what this job is there to show.
+  register:
+    name: register
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: gora
+    permissions:
+      contents: read
+    steps:
+      # The same clone as `changes` takes: the whole history, and no credential left in it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the exact uv and Python
+        id: versions
+        shell: bash
+        run: scripts/gate/versions.sh | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install uv, and select that Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ steps.versions.outputs.uv }}
+          python-version: ${{ steps.versions.outputs.python }}
+          enable-cache: false
+
+      - name: Install the locked environment
+        run: make sync-run
+
+      # GORA's App, narrowed to read, for the one repository: this job's own, never the token of
+      # `changes`. Minted last before its use.
+      - name: Make the App's installation token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.GORA_APP_ID }}
+          private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
+          owner: gora-tools
+          repositories: gora
+          permission-contents: read
+          permission-metadata: read
+
+      # Every value reaches the script through env. On success the command's JSON body goes to
+      # the log and, as the outcome, the version, the tag, the commit, the build level, the newest
+      # registered candidate and the message, to the job summary. On a refusal the command prints
+      # its reasons on standard error and no body: they go to the log and to the summary, and the
+      # step exits with the command's own status, so the job is red. The message is shown as an
+      # indented code block, which no line of it can close and in which nothing renders as markup.
+      - name: Dry-run the registration of the digest that was built
+        id: dry-run
+        shell: bash
+        env:
+          GORA_PROJECT: github.com/gora-tools/gora
+          GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          DIGEST: ${{ needs.build.outputs.index }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          errors="$RUNNER_TEMP/register.err"
+          if body=$(uv run --no-sync gora register gora --digest "$DIGEST" --dry-run --head "$COMMIT" --output json 2>"$errors"); then
+            cat "$errors" >&2
+            echo "$body"
+            {
+              echo "### Registration of gora, dry run"
+              echo
+              jq -r '
+                "- Outcome: `\(.outcome)`",
+                "- Version: `\(.version)`",
+                "- Tag: `\(.tag)` at `\(.commit)`",
+                "- Build level: `\(.level // "none")`",
+                "- Newest registered candidate: " + (
+                  if .registered then "`\(.registered.version)` at `\(.registered.commit)`"
+                  else "none" end),
+                "",
+                "Message of the tag:",
+                "",
+                (.message | rtrimstr("\n") | split("\n") | map(if . == "" then "" else "    " + . end) | join("\n"))
+              ' <<<"$body"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            status=$?
+            cat "$errors" >&2
+            {
+              echo "### Registration of gora refused"
+              echo
+              echo "The registration was refused, with these reasons:"
+              echo
+              sed 's/^/    /' "$errors"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi

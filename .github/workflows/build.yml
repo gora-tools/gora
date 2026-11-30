@@ -25,9 +25,9 @@ name: Build
 #
 # No job holds a GORA identity: no environment, no secret of the repository, no `secrets:` passed
 # by the caller. The one expression that reads secrets is the login to GHCR, the run's own token
-# with the job's permissions, as own-image.yml writes it. The App's key stays in the job `changes`
-# of candidate.yml and, until the Milestone 3 exit, the job `rehearse` of rehearsal.yml, and in no
-# job of this file. tests/unit/test_build_workflow.py holds this
+# with the job's permissions, as own-image.yml writes it. The App's key stays in the jobs `changes`
+# and `register` of candidate.yml and, until the Milestone 3 exit, the job `rehearse` of
+# rehearsal.yml, and in no job of this file. tests/unit/test_build_workflow.py holds this
 # file's shape; it cannot run in a pull request, which is neither a push nor main and holds no
 # OIDC identity of a build, and its first live run is the push that merges it.
 #
