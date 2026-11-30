@@ -3,7 +3,8 @@
 The committed schemas of ``changes`` and ``register`` are the ones generated from their models,
 byte for byte, written the way the release files' schemas are, and each says what its model says:
 the same fields, all required, the grammars' patterns and lengths. The bodies ``gora changes
---output json`` and ``gora register --dry-run --output json`` produce validate against them in
+--output json`` and ``gora register --output json``, with and without ``--dry-run``, produce
+validate against them in
 ``tests/integration/test_changes.py`` and ``tests/integration/test_register.py``.
 """
 
@@ -113,7 +114,7 @@ def test_it_states_what_the_registration_model_states() -> None:
     ]
     assert sorted(published["required"]) == sorted(published["properties"])
     properties = published["properties"]
-    assert properties["outcome"]["enum"] == ["create", "present"]
+    assert properties["outcome"]["enum"] == ["create", "registered", "present"]
     assert properties["level"]["anyOf"] == [{"$ref": "#/$defs/BuildLevel"}, {"type": "null"}]
     assert properties["registered"]["anyOf"] == [
         {"$ref": "#/$defs/RegisteredCandidate"},

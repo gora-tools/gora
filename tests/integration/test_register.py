@@ -1,37 +1,53 @@
-"""``gora register --dry-run``: the command, and the registration of GORA's own first live build
-(release-model section 11; ADR-018, ADR-023 section 2, ADR-024 section 1).
+"""``gora register``: the command, with and without ``--dry-run``, and the registration of GORA's
+own first live build (release-model section 11; ADR-017, ADR-018, ADR-023 sections 2 and 7,
+ADR-024 section 1).
 
 The command is run on the histories of ``tests/unit/test_registration.py`` with fakes for the code
-host, the registry and the verifier, which replace what the CLI module names (TESTING rule 6). The
-end-to-end test replaces none of what registration reads but the host and the network: it runs on
-GORA's own history up to the commit ``build.yml`` run 46029301799 built, the release files at that
-commit, the real index and its eight bundles as the registry served them, and the real Sigstore
-adapter with its pinned root.
+host, the registry, the verifier and the writer, which replace what the CLI module names (TESTING
+rule 6); where the writer's events matter, the real GitHub writer runs on a fake transport
+(``FakeGitHub``). The journal is the real one, at the path the isolation fixture gives
+``GORA_AUDIT_LOG``. The end-to-end test replaces none of what registration reads but the host and
+the network: it runs on GORA's own history up to the commit ``build.yml`` run 46029301799 built,
+the release files at that commit, the real index and its eight bundles as the registry served
+them, and the real Sigstore adapter with its pinned root; its write goes to a fake writer.
 """
 
-import ast
 import json
 import os
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx2
 import pytest
 from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
 import gora.transport.cli.commands as commands
+from gora.adapters import code_hosts
 from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.api.schemas import schema
+from gora.audit.logger import AuditLogger
+from gora.audit.sink import NON_BLOCKING
 from gora.config.settings import Settings, get_settings
 from gora.domain.evidence.provenance import BuildLevel
+from gora.domain.release.tags import rc_tag_message
 from gora.domain.release_repository import canonical, v1alpha1
 from gora.domain.release_repository.tree import is_layout_path, load_tree
 from gora.services import registration
 from gora.services.changes import LAYOUT
-from gora.services.registration import L9_REVISION, L10_OTHER_DIGEST, NOT_DECLARED, Registration
-from gora.transport.cli.commands import app
+from gora.services.registration import (
+    L9_REVISION,
+    L10_OTHER_DIGEST,
+    L10_TAG_FOUND,
+    NOT_DECLARED,
+    NOT_SELF_RECORDED,
+    Registration,
+)
+from gora.transport.cli.commands import NOT_A_LOGIN, app
+from tests.audit_fakes import fail_writes, journal_events, mock_transport
 from tests.integration.test_changes import DIGEST, PROJECT, History, annotated
 from tests.integration.test_git_adapter import GIT, REAL_HISTORY, Repo
 from tests.integration.test_identifiers_against_git import hermetic_git_env
@@ -40,6 +56,7 @@ from tests.registration_fakes import (
     ARM64,
     FakeHost,
     FakeRegistry,
+    FakeWriter,
     Images,
     RefusingVerifier,
     StubEvidence,
@@ -49,6 +66,45 @@ from tests.unit.test_registration import made_history
 
 SENTINEL = "ghs_-fake-sentinel-register-1"
 runner = CliRunner()
+# The tag object GitHub makes, by its object name.
+TAG_OBJECT = "7a" * 20
+
+
+class FakeGitHub:
+    """GitHub as the writer reaches it: the tags it holds, each a lightweight ref to a commit, and
+    the tag object and the ref it makes, which it holds from then on. Every request is kept."""
+
+    def __init__(self, held: Mapping[str, str] | None = None) -> None:
+        self.held = dict(held or {})
+        self.requests: list[str] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path, method = request.url.path, request.method
+        self.requests.append(f"{method} {path}")
+        body = json.loads(request.content) if request.content else {}
+        if method == "GET" and "/git/matching-refs/tags/" in path:
+            asked = "refs/tags/" + path.partition("/git/matching-refs/tags/")[2]
+            refs = [f"refs/tags/{name}" for name in self.held]
+            return httpx2.Response(200, json=[{"ref": r} for r in refs if r.startswith(asked)])
+        if method == "GET" and "/git/ref/tags/" in path:
+            name = path.partition("/git/ref/tags/")[2]
+            target = {"type": "commit", "sha": self.held[name]}
+            return httpx2.Response(200, json={"ref": f"refs/tags/{name}", "object": target})
+        if method == "POST" and path.endswith("/git/tags"):
+            return httpx2.Response(
+                201,
+                json={
+                    "sha": TAG_OBJECT,
+                    "tag": body["tag"],
+                    "message": body["message"],
+                    "object": {"type": "commit", "sha": body["object"]},
+                },
+            )
+        if method == "POST" and path.endswith("/git/refs"):
+            return httpx2.Response(
+                201, json={"ref": body["ref"], "object": {"type": "tag", "sha": body["sha"]}}
+            )
+        return httpx2.Response(500, json={"message": f"unexpected {method} {path}"})
 
 
 @dataclass
@@ -68,6 +124,8 @@ class Gora:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.monkeypatch = monkeypatch
         self.asked: list[str] = []  # the repositories ``code_host`` was asked to read
+        self.writers: list[str] = []  # the repositories ``tag_writer`` was asked to write to
+        self.audits: list[AuditLogger] = []  # the audit logger each writer was given
         monkeypatch.setenv("GORA_GIT", GIT)
         monkeypatch.setenv("GORA_GITHUB_TOKEN", SENTINEL)
         monkeypatch.setenv("COLUMNS", "1000")  # Typer's error box does not wrap a message
@@ -80,12 +138,30 @@ class Gora:
         cwd: Path,
         project: str | None = PROJECT,
         verifier: bool = False,
+        writer: FakeWriter | FakeGitHub | None = None,
     ) -> Run:
+        """``writer`` is a fake writer, or a fake GitHub the real writer is built on; with none,
+        a command that builds a writer fails the test."""
+
         def fake(repository: str, settings: Settings, **_: object) -> FakeHost:
             self.asked.append(repository)
             return host
 
+        real = code_hosts.tag_writer
+
+        def writes(
+            repository: str, settings: Settings, *, audit: AuditLogger, **_: object
+        ) -> registration.TagWriter:
+            self.writers.append(repository)
+            self.audits.append(audit)
+            if isinstance(writer, FakeGitHub):
+                return real(repository, settings, audit=audit, transport=mock_transport(writer))
+            if writer is None:
+                raise AssertionError("the command built a writer")
+            return writer
+
         self.monkeypatch.setattr(commands, "code_host", fake)
+        self.monkeypatch.setattr(commands, "tag_writer", writes)
         self.monkeypatch.setattr(commands, "registry", images)
         if not verifier:
             self.monkeypatch.setattr(commands, "SigstoreVerifier", RefusingVerifier)
@@ -107,6 +183,7 @@ class Gora:
             raise AssertionError("the command read something")
 
         self.monkeypatch.setattr(commands, "code_host", reached)
+        self.monkeypatch.setattr(commands, "tag_writer", reached)
         self.monkeypatch.setattr(commands, "registry", reached)
         self.monkeypatch.setattr(commands, "SigstoreVerifier", reached)
 
@@ -146,7 +223,23 @@ def registry_of(commit: str, digest: str = DIGEST) -> Images:
 
 
 def given(digest: str = DIGEST) -> list[str]:
+    """The arguments of a dry run."""
     return ["api", "--digest", digest, "--dry-run"]
+
+
+def writing(digest: str = DIGEST) -> list[str]:
+    """The arguments of a registration that writes."""
+    return ["api", "--digest", digest]
+
+
+def journal() -> Path:
+    """The journal the isolation fixture points ``GORA_AUDIT_LOG`` at."""
+    return Path(os.environ["GORA_AUDIT_LOG"])
+
+
+def actions() -> list[str]:
+    """The action of every event in the journal, in order; none when there is no file."""
+    return [str(e["action"]) for e in journal_events(journal())] if journal().exists() else []
 
 
 def schema_errors(body: object) -> list[str]:
@@ -287,47 +380,33 @@ def test_the_schema_refuses_what_the_model_would(
             Registration.model_validate(defect)
 
 
-# --- 2. the option that is required -----------------------------------------------------------
+# --- 2. the option that makes a dry run -------------------------------------------------------
 
 
-def test_a_call_without_dry_run_is_a_usage_error_the_parser_raises_and_reads_nothing(
-    gora: Gora, elsewhere: Path
+def test_the_help_shows_dry_run_as_an_option_that_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    gora.nothing_is_read()
-
-    run = gora.real("api", "--digest", DIGEST, cwd=elsewhere)
-
-    assert run.code == 2 and run.out == ""
-    assert "Missing option '--dry-run'" in run.err
-
-
-def test_the_help_marks_dry_run_as_required(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLUMNS", "1000")
 
     helped = runner.invoke(app, ["register", "--help"])
 
     assert helped.exit_code == 0, helped.output
-    (line,) = [line for line in helped.stdout.splitlines() if "--dry-run" in line]
-    assert "required" in line
+    # The option's own line: the command's help names the option too.
+    (line,) = [line for line in helped.stdout.splitlines() if "--dry-run  " in line]
+    assert "required" not in line and "write nothing" in line
 
 
-def test_no_branch_of_the_command_is_for_a_call_without_dry_run() -> None:
-    """The option has no default, so the parser refuses its absence; a body that read the option
-    would be a branch of ``--dry-run`` that is not built (B2b makes it optional)."""
-    tree = ast.parse(Path(commands.__file__).read_text(encoding="utf-8"))
-    (command,) = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "register_command"
-    ]
-    assert "dry_run" in [argument.arg for argument in command.args.args]  # calibration
-    reads = [
-        node
-        for statement in command.body
-        for node in ast.walk(statement)
-        if isinstance(node, ast.Name) and node.id == "dry_run"
-    ]
-    assert reads == []
+def test_a_dry_run_builds_no_writer_and_attaches_no_journal(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    """``Gora`` fails a command that builds a writer when none is given; the journal's file is
+    the one a write would open."""
+    c = history.c
+
+    run = gora(*given(), host=FakeHost(c[7]), images=registry_of(c[3]), cwd=history.root)
+
+    assert run.code == 0 and "(create)" in run.lines[1]
+    assert gora.writers == [] and not journal().exists()
 
 
 # --- 3. the values, checked before anything is read -------------------------------------------
@@ -545,7 +624,340 @@ def test_register_creates_no_audit_journal(
     assert not (tmp_path / "never").exists()
 
 
-# --- 6. GORA's own first live build, end to end -----------------------------------------------
+# --- 6. the write -----------------------------------------------------------------------------
+
+
+def test_the_write_makes_the_planned_tag_answers_registered_and_journals_it_in_order(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    planned = gora(
+        *given(),
+        "--output",
+        "json",
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+    )
+    github = FakeGitHub()
+
+    run = gora(
+        *writing(),
+        "--output",
+        "json",
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=github,
+    )
+
+    assert (run.code, run.err) == (0, ""), run.err
+    plan, body = json.loads(planned.out), json.loads(run.out)
+    assert body == {**plan, "outcome": "registered"}
+    assert schema_errors(body) == []
+    assert Registration.model_validate_json(run.out).model_dump_json() + "\n" == run.out
+    assert gora.writers == [PROJECT]
+    assert github.requests == [
+        "GET /repos/acme/mono/git/matching-refs/tags/v",
+        "POST /repos/acme/mono/git/tags",
+        "POST /repos/acme/mono/git/refs",
+    ]
+    events = journal_events(journal())
+    assert [e["action"] for e in events] == [
+        "github.create_tag_object",
+        "github.create_tag",
+        "registration",
+    ]
+    assert {e["actor"] for e in events} == {"cli"}
+    assert events[1]["details"] == {
+        "repo": "acme/mono",
+        "name": "v0.1.0-rc",
+        "commit": c[3],
+        "outcome": "created",
+        "object": TAG_OBJECT,
+    }
+    assert events[2]["details"] == {
+        "artifact": "api",
+        "version": "0.1.0-rc",
+        "tag": "v0.1.0-rc",
+        "commit": c[3],
+        "digest": DIGEST,
+        "level": "SLSA_BUILD_LEVEL_3",
+        "outcome": "registered",
+    }
+
+
+def test_the_text_of_a_write_names_the_outcome_registered(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    writer = FakeWriter()
+
+    run = gora(
+        *writing(), host=FakeHost(c[7]), images=registry_of(c[3]), cwd=history.root, writer=writer
+    )
+
+    assert (run.code, run.err) == (0, "")
+    assert run.lines[1] == f"tag:     v0.1.0-rc at {c[3]} (registered)"
+    ((tag, commit, message),) = writer.asked
+    assert (tag, commit) == ("v0.1.0-rc", c[3])
+    assert [f"  {line}" if line else "" for line in message.removesuffix("\n").split("\n")] == (
+        run.lines[4:]
+    )
+
+
+def test_the_newest_candidates_own_commit_is_present_calls_no_writer_and_records_nothing(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    c = history.c
+    host = FakeHost(c[7], [annotated("v0.1.0-rc", c[3], "0.1.0-rc")])
+    writer = FakeWriter()
+
+    run = gora(*writing(), host=host, images=registry_of(c[3]), cwd=history.root, writer=writer)
+
+    assert run.code == 0 and "(present)" in run.lines[1]
+    assert writer.asked == [] and actions() == []
+
+
+def test_a_tag_found_with_another_commit_is_refused_by_l10_and_records_no_registration(
+    gora: Gora, history: History, evidence: StubEvidence
+) -> None:
+    """The real writer finds the tag of the computed version, a lightweight tag on another
+    commit: it never moves it, and records the refusal; the registration records nothing."""
+    c = history.c
+    github = FakeGitHub({"v0.1.0-rc": c[5]})
+    host = FakeHost(c[7])  # its listing, read before, held no such tag
+
+    run = gora(*writing(), host=host, images=registry_of(c[3]), cwd=history.root, writer=github)
+
+    assert (run.code, run.out, run.err.splitlines()) == (1, "", [f"L10: {L10_TAG_FOUND}"])
+    assert not any(request.startswith("POST") for request in github.requests)
+    (event,) = journal_events(journal())
+    assert event["action"] == "github.create_tag"
+    assert isinstance(event["details"], dict) and event["details"]["outcome"] == "refused"
+
+
+def test_a_message_that_does_not_record_its_candidate_is_refused_and_never_written(
+    gora: Gora, history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The self-check, with the message builder replaced by one that drops the trailer."""
+
+    def builder(*args: object, **given: str) -> str:
+        message = rc_tag_message(*args, **given)  # type: ignore[arg-type]
+        return message.removesuffix("\n").rpartition("\n")[0] + "\n"
+
+    monkeypatch.setattr(registration, "rc_tag_message", builder)
+    c = history.c
+    writer = FakeWriter()
+
+    run = gora(
+        *writing(), host=FakeHost(c[7]), images=registry_of(c[3]), cwd=history.root, writer=writer
+    )
+
+    assert (run.code, run.out, run.err.splitlines()) == (1, "", [f"api: {NOT_SELF_RECORDED}"])
+    assert writer.asked == [] and actions() == []
+
+
+# --- 7. the journal first ---------------------------------------------------------------------
+
+
+def test_a_journal_that_cannot_be_opened_is_exit_1_and_nothing_is_read_or_written(
+    gora: Gora, elsewhere: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gora.nothing_is_read()
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a directory\n")
+    monkeypatch.setenv("GORA_AUDIT_LOG", str(blocker / "audit.jsonl"))
+
+    run = gora.real(*writing(), cwd=elsewhere)
+
+    assert run.code == 1 and run.out == ""
+    assert run.err.startswith("the audit journal cannot be used, and nothing is written: ")
+
+
+def test_a_journal_is_attached_before_the_values_are_checked(gora: Gora, elsewhere: Path) -> None:
+    """A value outside its grammar is still a usage error, after the journal is opened: the
+    journal comes before anything else the command does (ADR-017, failure policy rule 1)."""
+    gora.nothing_is_read()
+
+    run = gora.real("API", "--digest", DIGEST, cwd=elsewhere)
+
+    assert run.code == 2 and "ARTIFACT must be" in run.err
+    assert journal().exists() and journal().read_bytes() == b""
+
+
+def test_a_journal_location_the_environment_gives_wrongly_is_a_usage_error(
+    gora: Gora, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gora.nothing_is_read()
+    monkeypatch.setenv("GORA_AUDIT_LOG", "relative/audit.jsonl")
+
+    run = gora.real(*writing(), cwd=elsewhere)
+
+    assert run.code == 2 and run.out == ""
+    assert "GORA_AUDIT_LOG must be an absolute path" in run.err
+
+
+def test_a_stream_that_is_not_usable_is_exit_1_and_nothing_is_read_or_written(
+    gora: Gora, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``GORA_AUDIT_LOG=-`` on a standard error that is non-blocking: the real check refuses it.
+    File descriptor 2 is the process's, here pytest's capture; its flag is put back after."""
+    gora.nothing_is_read()
+    monkeypatch.setenv("GORA_AUDIT_LOG", "-")
+    blocking = os.get_blocking(2)
+    os.set_blocking(2, False)
+    try:
+        run = gora.real(*writing(), cwd=elsewhere)
+    finally:
+        os.set_blocking(2, blocking)
+
+    assert run.code == 1 and run.out == ""
+    assert NON_BLOCKING in run.err
+
+
+# --- 8. an incomplete audit -------------------------------------------------------------------
+
+
+def test_events_the_journal_could_not_write_after_the_write_are_printed_and_exit_3(
+    gora: Gora, history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = history.c
+    fail_writes(monkeypatch)
+
+    run = gora(
+        *writing(),
+        "--output",
+        "json",
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=FakeGitHub(),
+    )
+
+    assert run.code == 3
+    assert json.loads(run.out)["outcome"] == "registered"  # the answer, as on exit 0
+    lines = run.err.splitlines()
+    assert lines[0] == (
+        "the registration completed; 3 events were not recorded in the audit journal"
+    )
+    assert [json.loads(line)["action"] for line in lines[1:]] == [
+        "github.create_tag_object",
+        "github.create_tag",
+        "registration",
+    ]
+    assert journal().read_bytes() == b""
+
+
+def test_a_refusal_with_a_broken_journal_stays_exit_1_and_prints_what_was_missed(
+    gora: Gora, history: History, evidence: StubEvidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = history.c
+    fail_writes(monkeypatch)
+
+    run = gora(
+        *writing(),
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=FakeGitHub({"v0.1.0-rc": c[5]}),
+    )
+
+    assert run.code == 1 and run.out == ""
+    lines = run.err.splitlines()
+    assert lines[:2] == [
+        f"L10: {L10_TAG_FOUND}",
+        "the registration did not complete; 1 events were not recorded in the audit journal",
+    ]
+    (missed,) = [json.loads(line) for line in lines[2:]]
+    assert (missed["action"], missed["details"]["outcome"]) == ("github.create_tag", "refused")
+
+
+# --- 9. who asked -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        pytest.param({}, "cli", id="a-terminal"),
+        pytest.param({"GITHUB_TRIGGERING_ACTOR": "octo-cat"}, "cli", id="outside-actions"),
+        pytest.param({"GITHUB_ACTIONS": "false", "GITHUB_TRIGGERING_ACTOR": "x"}, "cli", id="no"),
+        pytest.param(
+            {"GITHUB_ACTIONS": "true", "GITHUB_TRIGGERING_ACTOR": "octo-cat"},
+            "github:octo-cat",
+            id="a-person-in-actions",
+        ),
+        pytest.param(
+            {"GITHUB_ACTIONS": "true", "GITHUB_TRIGGERING_ACTOR": "gora-release[bot]"},
+            "github:gora-release[bot]",
+            id="an-app-in-actions",
+        ),
+    ],
+)
+def test_the_actor_is_the_transport_s(
+    gora: Gora,
+    history: History,
+    evidence: StubEvidence,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+    expected: str,
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    c = history.c
+
+    run = gora(
+        *writing(),
+        host=FakeHost(c[7]),
+        images=registry_of(c[3]),
+        cwd=history.root,
+        writer=FakeGitHub(),
+    )
+
+    assert run.code == 0, run.err
+    assert {e["actor"] for e in journal_events(journal())} == {expected}
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        "",
+        "-octo",
+        "octo-",
+        "octo--cat",
+        "octo_cat",
+        "octo cat",
+        "a" * 40,
+        "octo[bot]x",
+        "[bot]",
+        "octo" + chr(0x212A),  # KELVIN SIGN, which lowers to an ASCII k
+        "octo\n",
+    ],
+)
+def test_a_triggering_actor_that_is_not_a_login_refuses_before_anything_is_read_or_written(
+    gora: Gora, elsewhere: Path, monkeypatch: pytest.MonkeyPatch, login: str
+) -> None:
+    gora.nothing_is_read()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_TRIGGERING_ACTOR", login)
+
+    run = gora.real(*writing(), cwd=elsewhere)
+
+    assert (run.code, run.out, run.err.splitlines()) == (1, "", [NOT_A_LOGIN])
+    assert journal().read_bytes() == b""
+
+
+def test_a_login_of_39_characters_is_one() -> None:
+    """Calibration of the case of 40 above: the longest login, and a bot's, pass."""
+    longest = "a" + "-b" * 19
+    assert len(longest) == 39
+    for login in (longest, f"{longest}[bot]", "a", "A1-b2"):
+        assert commands.actor({"GITHUB_ACTIONS": "true", "GITHUB_TRIGGERING_ACTOR": login}) == (
+            f"github:{login}"
+        )
+
+
+# --- 10. GORA's own first live build, end to end ----------------------------------------------
 
 # GORA's own main from the head of gora-main.bundle up to the commit build.yml run 46029301799
 # built, as an incremental bundle that needs that bundle as its prerequisite: the history the
@@ -670,3 +1082,29 @@ def test_gora_s_first_live_build_registers_at_its_initial_version_with_its_messa
     assert gora.asked == [OWN] and images.asked == ["ghcr.io/gora-tools/gora"]
     assert "repository_id" in host.calls
     assert not any(call.startswith("tag ") for call in host.calls)  # no tag to read: none held
+
+    # The write of the same registration: the writer receives exactly the tag, the commit and
+    # the message the dry run answered, and the answer is the dry run's, registered.
+    planned = Registration.model_validate_json(run.out)
+    writer = FakeWriter()
+    written = gora(
+        "gora",
+        "--digest",
+        OWN_INDEX,
+        "--output",
+        "json",
+        host=FakeHost(BUILT, repository_id="1205220004"),
+        images=Images(recorded()),
+        cwd=own,
+        project=OWN,
+        verifier=True,
+        writer=writer,
+    )
+
+    assert (written.code, written.err) == (0, ""), written.err
+    assert writer.asked == [(planned.tag, planned.commit, planned.message)]
+    assert Registration.model_validate_json(written.out) == planned.model_copy(
+        update={"outcome": "registered"}
+    )
+    assert gora.writers == [OWN]
+    assert actions() == ["registration"]  # the fake writer records nothing of its own

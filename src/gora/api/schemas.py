@@ -9,9 +9,9 @@ held to it by a test. To write them after a model change:
 
 Two bodies are published. ``changes``: the body of ``gora changes --output json``, which the
 API's ``GET /v1/projects/{p}/changes`` will serve (the route waits for the server's clones,
-ADR-006). ``register``: the body of ``gora register --dry-run --output json``, which the API's
-``POST /v1/projects/{p}/artifacts/{a}/candidates`` with ``validate_only`` will serve (ADR-023
-section 4), under the same wait for clones.
+ADR-006). ``register``: the body of ``gora register --output json``, with or without
+``--dry-run``, which the API's ``POST /v1/projects/{p}/artifacts/{a}/candidates`` will serve,
+with ``validate_only`` for a dry run (ADR-023 section 4), under the same wait for clones.
 """
 
 import json
@@ -51,11 +51,13 @@ DESCRIPTIONS = {
         "tag names."
     ),
     "Registration": (
-        "The registration of a build, computed and not written: the body of `gora register "
-        "--dry-run --output json`. outcome is create, when the rc tag would be made with this "
-        "message at this commit, or present, when the commit's tag exists and records this "
-        "digest: then tag, version and message are the existing tag's and level is null, since "
-        "no evidence is checked again. level is the lowest build level among the provenances of "
+        "The registration of a build: the body of `gora register --output json`, with or "
+        "without --dry-run. outcome is create, for a dry run, when the rc tag would be made with "
+        "this message at this commit; registered, when the rc tag now holds this commit and this "
+        "message; or present, when the commit's tag exists and records this digest: then tag, "
+        "version and message are the existing tag's and level is null, since no evidence is "
+        "checked again, and nothing is written. level is the lowest build level among the "
+        "provenances of "
         "the build. registered is the newest registered candidate of the artifact, the one this "
         "follows, or the candidate itself for present, and null while there is none. Every "
         "field is present."

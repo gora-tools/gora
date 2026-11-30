@@ -6,22 +6,24 @@ name: Candidate
 # read, and hands it to that one command as GORA_GITHUB_TOKEN (ADR-022 section 14). After it,
 # the job build calls build.yml when the answer names gora (ADR-022 section 4: ask, then build),
 # on a push only, since GORA's provenance form requires one (L5), and with no App token, no
-# environment and no secret of its own. After the build, the job `register` dry-runs the
-# registration of the digest the build made, as the same App, with a token of its own narrowed
-# to read: it shows the version, the tag and the message GORA would register, or the refusal,
-# and writes nothing. A person may start the workflow from main with workflow_dispatch, which
-# asks and builds and registers nothing; a pull request never does, since a pull request holds
-# no secret and must never reach the environment `gora`.
+# environment and no secret of its own. After the build, the job `register` registers the
+# digest the build made, as the same App, with a token of its own that can create a tag in this
+# repository: GORA writes the candidate's rc tag on the pushed commit, with its message, and
+# shows the outcome, or the refusal. A person may start the workflow from main with
+# workflow_dispatch, which asks and builds and registers nothing; a pull request never does,
+# since a pull request holds no secret and must never reach the environment `gora`.
 #
 # Why a job of this caller and not of build.yml: build.yml is the reusable workflow a project
 # calls and the builder identity release-policy.yaml names, and the App's key must stay out of
 # its jobs. The token's source is the one thing GORA cannot check, since the core passes any
 # installation token (ADR-006, the note on the reader's token); this file is where it is
 # decided: its jobs `changes` and `register` are the only jobs of this file that mint the App's
-# token, each its own, for its own command (ADR-023 section 11: a token for each operation), and
-# tests/unit/test_candidate.py and tests/unit/test_candidate_register.py hold that the token
-# reaches each command from the step that mints it, and from nowhere else. rehearsal.yml mints
-# one too, for a write to gora-tools/gora-sandbox alone, until the Milestone 3 exit.
+# token, each its own, for its own command (ADR-023 section 11: a token for each operation):
+# the token of `changes` reads, and the token of `register` reads and creates tags in this one
+# repository. tests/unit/test_candidate.py and tests/unit/test_candidate_register.py hold that
+# the token reaches each command from the step that mints it, and from nowhere else.
+# rehearsal.yml mints one too, for a write to gora-tools/gora-sandbox alone, until the
+# Milestone 3 exit.
 #
 # The risk this accepts: the App's private key can create version and state tags and write
 # gora/* branches, and every step of the jobs `changes` and `register` can read it, because the
@@ -158,14 +160,18 @@ jobs:
       group: candidate-build
       cancel-in-progress: false
 
-  # The dry run of the registration of the candidate `build` made: `gora register` as the App,
-  # with a token of this job's own, narrowed to read (ADR-023 section 11). It needs `build` and
-  # names no status function, so when `build` is skipped, the commit is no candidate of gora and
-  # this job is skipped with it, which is the answer and never a red run; when `build` fails, it
-  # does not run. The digest is the index build.yml outputs: the one candidate that was built, and
-  # no other. The command computes the registration and writes nothing, and no group serialises
-  # it. A refusal is a red run, by design: a registration refused on a real candidate of GORA is
-  # what this job is there to show.
+  # The registration of the candidate `build` made: `gora register` as the App, with a token of
+  # this job's own that can create a tag in this repository and nothing more (ADR-023 section 11).
+  # It needs `build` and names no status function, so when `build` is skipped, the commit is no
+  # candidate of gora and this job is skipped with it, which is the answer and never a red run;
+  # when `build` fails, it does not run. The digest is the index build.yml outputs: the one
+  # candidate that was built, and no other. GORA verifies its evidence, computes its version and
+  # writes its rc tag on the pushed commit; the same registration asked again answers `present`
+  # and makes nothing. Group register-gora runs one registration of the artifact at a time
+  # (ADR-024 section 1) and cancels none: GitHub drops an older waiting run when a newer one
+  # queues, and the newer candidate is versioned from the newest registered one, never from its
+  # parent, as `build` accepts. A refusal is a red run, by design: a registration refused on a
+  # real candidate of GORA is what this job is there to show.
   register:
     name: register
     needs: build
@@ -175,6 +181,7 @@ jobs:
     environment: gora
     permissions:
       contents: read
+    concurrency: {group: register-gora, cancel-in-progress: false}
     steps:
       # The same clone as `changes` takes: the whole history, and no credential left in it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,8 +204,9 @@ jobs:
       - name: Install the locked environment
         run: make sync-run
 
-      # GORA's App, narrowed to read, for the one repository: this job's own, never the token of
-      # `changes`. Minted last before its use.
+      # GORA's App for the one repository: this job's own, never the token of `changes`, with
+      # contents to create the rc tag and metadata to read. Minted last before its use, and
+      # revoked by the action when the job ends.
       - name: Make the App's installation token
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -207,30 +215,49 @@ jobs:
           private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
           owner: gora-tools
           repositories: gora
-          permission-contents: read
+          permission-contents: write
           permission-metadata: read
 
-      # Every value reaches the script through env. On success the command's JSON body goes to
-      # the log and, as the outcome, the version, the tag, the commit, the build level, the newest
-      # registered candidate and the message, to the job summary. On a refusal the command prints
-      # its reasons on standard error and no body: they go to the log and to the summary, and the
-      # step exits with the command's own status, so the job is red. The message is shown as an
-      # indented code block, which no line of it can close and in which nothing renders as markup.
-      - name: Dry-run the registration of the digest that was built
-        id: dry-run
+      # Every value reaches the script through env. GORA_AUDIT_LOG is "-": the journal is
+      # standard error (ADR-027 section 3), one JSON object to a line, among the command's own
+      # lines, and every line of standard error goes to the log.
+      #
+      # Exit 0: the command's JSON body goes to the log and, as the outcome (registered, or
+      # present when the commit is already the newest registered candidate), the version, the
+      # tag, the commit, the build level, the newest registered candidate and the message, to the
+      # job summary. Exit 3: the tag is made and the journal missed events; the command prints its
+      # body as on exit 0 and names the missed events on standard error, so the summary is the
+      # same outcome with an incomplete audit and that line, never a refusal, and the run is red.
+      # Any other exit is a refusal or a failure, nothing made: its reasons in the summary are
+      # the lines of standard error that are not a JSON object, each journal event being one.
+      # The step exits with the command's own status. The message is shown as an indented code
+      # block, which no line of it can close and in which nothing renders as markup.
+      - name: Register the digest that was built
+        id: register
         shell: bash
         env:
           GORA_PROJECT: github.com/gora-tools/gora
           GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          GORA_AUDIT_LOG: "-"
           DIGEST: ${{ needs.build.outputs.index }}
           COMMIT: ${{ github.sha }}
         run: |
           errors="$RUNNER_TEMP/register.err"
-          if body=$(uv run --no-sync gora register gora --digest "$DIGEST" --dry-run --head "$COMMIT" --output json 2>"$errors"); then
-            cat "$errors" >&2
+          status=0
+          body=$(uv run --no-sync gora register gora --digest "$DIGEST" --head "$COMMIT" --output json 2>"$errors") || status=$?
+          cat "$errors" >&2
+          if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
             echo "$body"
             {
-              echo "### Registration of gora, dry run"
+              if [ "$status" -eq 0 ]; then
+                echo "### Registration of gora"
+              else
+                echo "### Registration of gora, with an incomplete audit"
+                echo
+                echo "The tag is registered, and the audit journal missed events, each in the log:"
+                echo
+                awk '/^the registration completed; [0-9]+ events were not recorded/ { print "    " $0 }' "$errors"
+              fi
               echo
               jq -r '
                 "- Outcome: `\(.outcome)`",
@@ -247,14 +274,12 @@ jobs:
               ' <<<"$body"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            status=$?
-            cat "$errors" >&2
             {
               echo "### Registration of gora refused"
               echo
               echo "The registration was refused, with these reasons:"
               echo
-              sed 's/^/    /' "$errors"
+              jq -R -r 'select(length > 0) | select((try (fromjson | type) catch "text") != "object") | "    " + .' "$errors"
             } >> "$GITHUB_STEP_SUMMARY"
-            exit "$status"
           fi
+          exit "$status"

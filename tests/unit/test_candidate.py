@@ -12,8 +12,9 @@ change of the real file's text, before it is trusted on the real file.
 The file has four jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
 ``build``, a call of ``build.yml`` that holds the registry and the OIDC token for it and no GORA
 identity (no environment, no secret passed or inherited); what ``build.yml`` holds is
-``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, reads, builds and signs
-nothing too, and the invariants of its own are ``tests/unit/test_candidate_register.py``'s: this
+``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, builds and signs nothing and
+writes the rc tag through its own token, and the invariants of its own, the one ``write`` of
+that token included, are ``tests/unit/test_candidate_register.py``'s: this
 file holds the set of jobs, the environments, the places the token is set, the limits and what
 no job that reads holds. The defects of this file change the text of the file before the job
 ``register``, where each anchor appears once, and keep the rest.
@@ -73,11 +74,14 @@ TRACE = re.compile(r"(?m)^\s*set\s+(?:-\w*\s+)*[-+]\w*x|xtrace")
 ECHOES_TOKEN = re.compile(r"(?mi)^\s*(?:echo|printf)\b.*token")
 DUMPS_ENV = re.compile(r"(?m)^\s*(?:env|printenv|export\s+-p)\s*$")
 BUILDS = re.compile(r"docker|crane|cosign|syft|packages", re.I)
-# What neither `guard`, `changes` nor `register` holds: they neither build nor sign; the job
-# `build` calls the workflow that does, and holds the registry and the OIDC token for it.
+# What neither `guard` nor `changes` holds: they neither build, sign nor write; the job `build`
+# calls the workflow that does, and holds the registry and the OIDC token for it. `register`
+# holds one `write`, its token's, which tests/unit/test_candidate_register.py holds to that one.
 WRITES = re.compile(r"id-token|\bwrite\b")
 # The jobs that run steps, and read.
 READING_JOBS = ("guard", "changes", "register")
+# The jobs `jobs` reads for a write: `register` writes the rc tag, through its token alone.
+NEVER_WRITING_JOBS = tuple(name for name in READING_JOBS if name != "register")
 CALLER_PERMISSIONS = {"contents": "read", "packages": "write", "id-token": "write"}
 CALLED = "./.github/workflows/build.yml"
 # spec.image of artifacts/gora/artifact.yaml, the image the called workflow pushes to.
@@ -261,16 +265,17 @@ def environment_problems(document: Document) -> list[str]:
 
 def jobs_problems(document: Document) -> list[str]:
     """The file holds no job but `guard`, `changes`, `build` and `register`, and no `id-token` or
-    `write` appears under `guard`, `changes` or `register`: a fifth job, which the checks of the
-    four named would not see, is found. `build` may hold `packages: write` and `id-token: write`,
-    which `permissions` holds to exactly those."""
+    `write` appears under `guard` or `changes`: a fifth job, which the checks of the four named
+    would not see, is found. `build` may hold `packages: write` and `id-token: write`, which
+    `permissions` holds to exactly those; `register` its token's `permission-contents: write`,
+    which tests/unit/test_candidate_register.py holds to that one."""
     jobs = document.get("jobs") or {}
     bad = []
     if set(jobs) != {"guard", "changes", "build", "register"}:
         bad.append(f"jobs: {sorted(jobs)}, not guard, changes, build and register alone")
     bad += [
         f"jobs: {text!r} appears under {name}"
-        for name in READING_JOBS
+        for name in NEVER_WRITING_JOBS
         for text in _strings(_job(document, name))
         if WRITES.search(text)
     ]
@@ -538,7 +543,7 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     ]
     assert len(list(_strings(document))) > 30
     # the guard; versions, the sync and the question of `changes`; versions, the sync and the
-    # dry run of `register`
+    # registration of `register`
     assert len(list(_scripts(document))) == 7
     assert _guard_exit(next(_scripts(document)), MAIN) == 0
     assert _guard_exit(next(_scripts(document)), "refs/heads/other") == 1

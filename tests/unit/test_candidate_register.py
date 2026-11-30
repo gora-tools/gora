@@ -1,13 +1,15 @@
-"""The job that dry-runs the registration of a candidate holds its shape (ADR-022 section 4,
-ADR-023 section 11, ADR-006, the note on the reader's token).
+"""The job that registers a candidate holds its shape (ADR-022 section 4, ADR-023 section 11,
+ADR-024 section 1, ADR-027 section 3, ADR-006, the note on the reader's token).
 
-The job ``register`` of ``.github/workflows/candidate.yml`` runs ``gora register`` with
-``--dry-run`` on the digest that ``build`` made, as GORA's App, with a token of its own narrowed
-to read, and shows the answer in the job summary. What this file holds is the job's invariants,
-read from the parsed file, offline (TESTING rule 6), and not its text: it needs ``build`` alone and
-runs on a push; its environment, permission and limit; its token step, the one place its token is
-set, and the order of its steps; the command's flag and its digest; that a refusal is a red run;
-and that nothing in it builds, signs, writes or pushes. The jobs ``guard``, ``changes`` and
+The job ``register`` of ``.github/workflows/candidate.yml`` runs ``gora register``, which writes
+the rc tag, on the digest that ``build`` made, as GORA's App, with a token of its own that may
+create a tag in this repository, one registration at a time, with the journal on standard error,
+and shows the answer in the job summary. What this file holds is the job's invariants, read from
+the parsed file, offline (TESTING rule 6), and not its text: it needs ``build`` alone and runs on
+a push; its environment, permission and limit; its group; its token step and its one ``write``,
+the one place its token is set, and the order of its steps; the command's digest, that it is no
+dry run, and its journal; that a refusal is a red run; and that nothing in it builds, signs or
+pushes, and nothing in it but its token's permission writes. The jobs ``guard``, ``changes`` and
 ``build``, the set of jobs and the places of the token across the file are
 ``tests/unit/test_candidate.py``'s, whose readers this file uses.
 
@@ -17,6 +19,7 @@ this file cannot hold is that the job runs: a first live run on ``main`` is the 
 a person reads it.
 """
 
+import copy
 import re
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -58,7 +61,14 @@ BUILD_INDEX = "${{ needs.build.outputs.index }}"
 PUSH_ONLY = "github.event_name == 'push'"
 # A statement of a script that gives the exit status away: an error ignored, or a fixed 0.
 SWALLOWS = re.compile(r"\|\|\s*(?:true|:)(?!\w)|\bset\s+\+\w*e|\bexit\s+0\b")
-# The word of the command that makes it a dry run, and the flag that gives the digest.
+# The inputs of this job's token: those of the read token, with contents to create the rc tag.
+WRITE_INPUTS = {**EXPECTED_INPUTS, "permission-contents": "write"}
+# One registration of the artifact at a time, and none cancelled (ADR-024 section 1).
+GROUP = {"group": "register-gora", "cancel-in-progress": False}
+# The journal on standard error (ADR-027 section 3).
+AUDIT_LOG = "GORA_AUDIT_LOG"
+STREAM = "-"
+# The word of the command that would make it a dry run, and the flag that gives the digest.
 DRY_RUN = re.compile(r"(?<!\S)--dry-run(?!\S)")
 DIGEST_FLAG = '--digest "$DIGEST"'
 HEAD_FLAG = '--head "$COMMIT"'
@@ -124,9 +134,18 @@ def scope_problems(document: Document) -> list[str]:
     return bad
 
 
+def group_problems(document: Document) -> list[str]:
+    """One registration of the artifact at a time: the group register-gora, which cancels
+    nothing."""
+    found = _register(document).get("concurrency")
+    if found != GROUP:
+        return [f"concurrency: {found!r}, not {GROUP!r}"]
+    return []
+
+
 def token_step_problems(document: Document) -> list[str]:
-    """One step makes the job's own token, with exactly the six inputs of the read token and an
-    id of its own."""
+    """One step makes the job's own token, with exactly the six inputs, `permission-contents:
+    write` among them, and an id of its own."""
     found = [step for step in _steps(document, JOB) if _uses(TOKEN_ACTION)(step)]
     if len(found) != 1:
         return [f"token-step: {len(found)} steps of {TOKEN_ACTION}, not one"]
@@ -134,9 +153,9 @@ def token_step_problems(document: Document) -> list[str]:
     if not found[0].get("id"):
         bad.append("token-step: the step has no id")
     given = found[0].get("with") or {}
-    if given != EXPECTED_INPUTS:
+    if given != WRITE_INPUTS:
         differ = sorted(
-            key for key in {*given, *EXPECTED_INPUTS} if given.get(key) != EXPECTED_INPUTS.get(key)
+            key for key in {*given, *WRITE_INPUTS} if given.get(key) != WRITE_INPUTS.get(key)
         )
         bad.append(f"inputs: the token step differs from the six inputs in {differ}")
     return bad
@@ -210,7 +229,7 @@ def clone_problems(document: Document) -> list[str]:
 
 
 def command_problems(document: Document) -> list[str]:
-    """The command runs in bash, with `--dry-run`, on `$DIGEST`, which is the index `build`
+    """The command runs in bash, never with `--dry-run`, on `$DIGEST`, which is the index `build`
     output and nothing else, at the pushed commit, for the project's literal."""
     steps = _steps(document, JOB)
     running = _the_one(steps, _runs("gora register"))
@@ -222,8 +241,8 @@ def command_problems(document: Document) -> list[str]:
     bad = []
     if step.get("shell") != "bash":
         bad.append(f"command: the shell is {step.get('shell')!r}, not bash")
-    if not DRY_RUN.search(script):
-        bad.append("dry-run: the command is not run with --dry-run")
+    if DRY_RUN.search(script):
+        bad.append("dry-run: the command is run with --dry-run, and registers nothing")
     if env.get("DIGEST") != BUILD_INDEX:
         bad.append(f"digest: DIGEST is {env.get('DIGEST')!r}, not {BUILD_INDEX}")
     if DIGEST_FLAG not in script:
@@ -233,6 +252,26 @@ def command_problems(document: Document) -> list[str]:
     if env.get("GORA_PROJECT") != PROJECT:
         bad.append(f"command: GORA_PROJECT is {env.get('GORA_PROJECT')!r}, not {PROJECT}")
     return bad
+
+
+def audit_log_problems(document: Document) -> list[str]:
+    """The step that runs the command sets `GORA_AUDIT_LOG` to `-`, the journal on standard error,
+    and nothing else of the job sets it."""
+    steps = _steps(document, JOB)
+    running = _the_one(steps, _runs("gora register"))
+    if running is None:
+        return ["audit-log: no one step runs gora register"]
+    value = (steps[running].get("env") or {}).get(AUDIT_LOG)
+    if value != STREAM:
+        return [f"audit-log: {AUDIT_LOG} is {value!r} in the step, not {STREAM!r}"]
+    elsewhere = [
+        number
+        for number, step in enumerate(steps)
+        if number != running and AUDIT_LOG in (step.get("env") or {})
+    ]
+    if elsewhere or AUDIT_LOG in (_register(document).get("env") or {}):
+        return [f"audit-log: {AUDIT_LOG} is set outside the step that runs the command"]
+    return []
 
 
 def failure_problems(document: Document) -> list[str]:
@@ -252,12 +291,24 @@ def failure_problems(document: Document) -> list[str]:
     return bad
 
 
+def _without_the_tokens_write(job: dict[str, Any]) -> dict[str, Any]:
+    """The job with its token step's `permission-contents: write` taken out, when there is one
+    token step and that is its value: the one `write` the job may hold."""
+    copied = copy.deepcopy(job)
+    steps = [s for s in copied.get("steps") or [] if isinstance(s, dict) and _uses(TOKEN_ACTION)(s)]
+    given = steps[0].get("with") if len(steps) == 1 else None
+    if isinstance(given, dict) and given.get("permission-contents") == "write":
+        del given["permission-contents"]
+    return copied
+
+
 def builds_problems(document: Document) -> list[str]:
-    """Nothing in the job builds, signs, writes or pushes: it reads, and asks the command to
-    compute."""
+    """Nothing in the job builds, signs or pushes, and the word `write` appears in it exactly
+    once, as its token step's `permission-contents: write`: the command writes the rc tag
+    through that token, and nothing else of the job writes."""
     return [
         f"builds: {text!r}"
-        for text in _strings(_register(document))
+        for text in _strings(_without_the_tokens_write(_register(document)))
         if BUILDS.search(text) or WRITES.search(text) or PUSHES.search(text)
     ]
 
@@ -265,12 +316,14 @@ def builds_problems(document: Document) -> list[str]:
 CHECKS = (
     needs_problems,
     scope_problems,
+    group_problems,
     token_step_problems,
     boundary_problems,
     order_problems,
     sync_problems,
     clone_problems,
     command_problems,
+    audit_log_problems,
     failure_problems,
     builds_problems,
 )
@@ -320,6 +373,13 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     assert len(list(_strings(_register(document)))) > 20
     assert len(list(_scripts({"jobs": {JOB: _register(document)}}))) == 3
     assert len(CHECKS) == len({check.__name__ for check in CHECKS})
+    # The one `write` of the job is its token's, and the exemption takes that one out alone.
+    job = _register(document)
+    assert [text for text in _strings(job) if WRITES.search(text)] == ["write"]
+    assert [text for text in _strings(_without_the_tokens_write(job)) if WRITES.search(text)] == []
+    assert (_token_step(document) or {}).get("with", {}).get("permission-contents") == "write"
+    assert job.get("concurrency") == GROUP
+    assert (steps[running].get("env") or {}).get(AUDIT_LOG) == STREAM
 
 
 # --- each statement is shown red on a defect of its class ----------------------------------
@@ -344,9 +404,11 @@ def _append(step: str) -> Callable[[str], str]:
 
 
 SYNC_STEP = "      - name: Install the locked environment\n        run: make sync-run\n"
-COMMAND_STEP = "      - name: Dry-run the registration of the digest that was built\n"
+COMMAND_STEP = "      - name: Register the digest that was built\n"
 JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n"
 LIMIT = "    timeout-minutes: 10\n"
+AUDIT_LINE = f'          {AUDIT_LOG}: "-"\n'
+GROUP_LINE = "    concurrency: {group: register-gora, cancel-in-progress: false}\n"
 OTHER_ACTION = "actions/some-other-action@0123456789abcdef0123456789abcdef01234567 # v1.0.0"
 TOKEN_PIN = re.compile(rf"{re.escape(TOKEN_ACTION)}[0-9a-f]{{40}} # v[\w.]+")
 
@@ -401,13 +463,30 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["scope", "builds"],
     ),
     ("no-limit", _in_job(LIMIT, ""), ["scope"]),
+    # one registration at a time
+    ("no-group", _in_job(GROUP_LINE, ""), ["concurrency"]),
+    (
+        "another-group",
+        _in_job("group: register-gora,", "group: candidate-build,"),
+        ["concurrency"],
+    ),
+    (
+        "the-group-cancels-a-registration",
+        _in_job("cancel-in-progress: false}", "cancel-in-progress: true}"),
+        ["concurrency"],
+    ),
     # the source of the token
     (
         "token-from-the-job-changes",
         _in_job(TOKEN_LINE, f"          {SETTING}: ${{{{ needs.changes.outputs.token }}}}\n"),
         ["value"],
     ),
-    ("no-token-step-of-the-apps", _not_the_apps_action, ["token-step", "value", "order"]),
+    # Another action given `permission-contents: write` is a write that is not the token's.
+    (
+        "no-token-step-of-the-apps",
+        _not_the_apps_action,
+        ["token-step", "value", "order", "builds"],
+    ),
     ("token-in-the-job-env", _move_the_token_to_the_job, ["place"]),
     ("token-set-twice", _in_job(LIMIT, f"{LIMIT}{JOB_ENV}"), ["place"]),
     (
@@ -420,8 +499,21 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     ),
     # the token step
     (
-        "permission-contents-write",
-        _in_job("permission-contents: read", "permission-contents: write"),
+        "permission-contents-read",
+        _in_job("permission-contents: write", "permission-contents: read"),
+        ["inputs"],
+    ),
+    (
+        "a-second-write-permission",
+        _in_job(
+            "permission-metadata: read\n",
+            "permission-metadata: read\n          permission-issues: write\n",
+        ),
+        ["inputs", "builds"],
+    ),
+    (
+        "metadata-write",
+        _in_job("permission-metadata: read", "permission-metadata: write"),
         ["inputs", "builds"],
     ),
     (
@@ -457,7 +549,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["clone"],
     ),
     # the command
-    ("dry-run-removed", _in_job(" --dry-run", ""), ["dry-run"]),
+    ("dry-run-added", _in_job(f" {HEAD_FLAG}", f" --dry-run {HEAD_FLAG}"), ["dry-run"]),
     (
         "digest-from-the-job-changes",
         _in_job(f"DIGEST: {BUILD_INDEX}", "DIGEST: ${{ needs.changes.outputs.body }}"),
@@ -488,10 +580,24 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         _in_job(f"GORA_PROJECT: {PROJECT}", "GORA_PROJECT: ${{ github.repository }}"),
         ["command"],
     ),
+    # the journal
+    ("audit-log-removed", _in_job(AUDIT_LINE, ""), ["audit-log"]),
+    (
+        "audit-log-a-file",
+        _in_job(AUDIT_LINE, f"          {AUDIT_LOG}: /tmp/audit.jsonl\n"),
+        ["audit-log"],
+    ),
+    (
+        "audit-log-set-again-in-the-job",
+        _in_job(LIMIT, f'{LIMIT}    env:\n      {AUDIT_LOG}: "-"\n'),
+        ["audit-log"],
+    ),
     # a refusal is a red run
     (
         "the-step-continues-on-error",
-        _in_job("        id: dry-run\n", "        id: dry-run\n        continue-on-error: true\n"),
+        _in_job(
+            "        id: register\n", "        id: register\n        continue-on-error: true\n"
+        ),
         ["failure"],
     ),
     (
@@ -500,8 +606,8 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["failure"],
     ),
     (
-        "the-refusal-exits-zero",
-        _in_job('            exit "$status"\n', "            exit 0\n"),
+        "the-step-exits-zero",
+        _in_job('          exit "$status"\n', "          exit 0\n"),
         ["failure"],
     ),
     (
@@ -518,6 +624,11 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         )
         for word in ("docker", "crane", "cosign", "syft", "git push", "gh pr create")
     ],
+    (
+        "a-step-that-writes",
+        _append("\n      - name: Run it\n        run: echo write\n"),
+        ["builds"],
+    ),
 ]
 
 
@@ -542,6 +653,7 @@ def test_the_defects_cover_every_check() -> None:
     assert covered >= {
         "needs",
         "scope",
+        "concurrency",
         "token-step",
         "inputs",
         "place",
@@ -552,6 +664,7 @@ def test_the_defects_cover_every_check() -> None:
         "command",
         "dry-run",
         "digest",
+        "audit-log",
         "failure",
         "builds",
     }

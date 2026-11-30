@@ -1,12 +1,16 @@
-"""``gora register ARTIFACT --digest DIGEST --dry-run``: the registration of a build, computed
-and not written (release-model section 11; ADR-018 sections 4 and 7, ADR-023 section 2, ADR-024
-section 1, ADR-026 section 9, ADR-027 sections 1, 4, 6 and 7).
+"""``gora register ARTIFACT --digest DIGEST [--dry-run]``: the registration of a build, computed,
+and written unless it is a dry run (release-model section 11; ADR-018 sections 4 and 7, ADR-023
+section 2, ADR-024 section 1, ADR-026 section 9, ADR-027 sections 1, 4, 6 and 7).
 
 The one implementation the CLI calls and the API will, with the sequencing in one place
-(ADR-008). Registration's write is permanent, since an rc tag never moves (L10), so it is built
-in two: this is the dry run, which computes the whole registration, the version, the tag and its
-message, and writes nothing: no tag, no registry write, no journal, no Slack post. The write is
-decided, not built.
+(ADR-008). Registration's write is permanent, since an rc tag never moves (L10). The dry run, a
+call with no writer, computes the whole registration, the version, the tag and its message, and
+writes nothing. With a writer, a registration of outcome ``create`` writes the rc tag on the
+commit, with that message, through the port ``TagWriter`` this module owns (as ``CodeHost`` and
+``Registry`` are their consumers'), and answers ``registered``. Decided, not built: the registry
+tag ``X.Y.Z-rc`` and GORA's verification summary (ADR-018 section 7, ADR-027 section 2), and the
+Slack post (ADR-015). The journal is the caller's: the CLI attaches it before anything is read
+(ADR-017, failure policy rule 1).
 
 Built for ``S == R`` as ``gora changes`` is: an artifact whose source is not the project is the
 separate shape (ADR-026 section 9), decided and not built, and is refused by name.
@@ -34,20 +38,39 @@ In order, each step only after the one before:
    computed version whose tag the host already holds (L10, ADR-024 section 1).
 9. ``verify_candidate`` checks the full evidence set; its ``EvidenceError`` is the answer.
 10. The rc tag's message is computed, with the policy digest of the two documents as loaded
-    (ADR-026 section 15). The answer is outcome ``create``.
+    (ADR-026 section 15). A dry run's answer is outcome ``create``.
 
-The registry is a factory from an image to a ``Registry`` and the verifier a ``BundleVerifier``,
-so the CLI passes the adapters and a test its fakes. A caller's error, a value outside its
-grammar, is a ``ValueError``; the CLI checks every value before it calls.
+With a writer, and for outcome ``create`` alone (``present`` writes nothing: the same
+registration asked again neither makes a second tag nor fails on the first, ADR-024 section 1):
+
+11. The self-check: the message about to be written must record, read back as every later
+    registration and ``gora changes`` read it (``tags.recorded``), the computed version and the
+    digest asked about; otherwise the registration is refused and nothing is written, since a
+    newest rc tag that records no candidate makes ``candidacy`` refuse the artifact.
+12. The write: ``TagWriter.create_tag`` with the tag, the commit and the message. A tag found
+    with another commit or message is ``TagExistsError``, which is refused by L10: a
+    registration that finds the tag of its computed version already created fails and changes
+    nothing (ADR-024 section 1). The writer records its own events.
+13. The event ``registration``, recorded once the tag holds this commit and this message:
+    artifact, version, tag, commit, digest, build level and outcome. The answer is outcome
+    ``registered``, whether this call made the tag or found it made identically (the writer's
+    ``github.create_tag`` event says which).
+
+The registry is a factory from an image to a ``Registry``, the verifier a ``BundleVerifier`` and
+the writer a ``TagWriter``, so the CLI passes the adapters and a test its fakes. A caller's
+error, a value outside its grammar, is a ``ValueError``; the CLI checks every value before it
+calls.
 """
 
 import os
 from collections.abc import Callable
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from gora.adapters.git import GitRepository
+from gora.adapters.github import TagExistsError
+from gora.audit.logger import AuditLogger
 from gora.domain.evidence.index import REVISION, platform_manifests
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
 from gora.domain.release.candidates import L10_OLDER, RefusedError
@@ -55,9 +78,12 @@ from gora.domain.release.identifiers import DIGEST, NAME, SOURCE_COMMIT
 from gora.domain.release.tags import (
     MAX_TAG_NAME,
     NOT_A_VERSION_TAG,
+    RecordError,
+    Tag,
     is_version_tag,
     rc_tag,
     rc_tag_message,
+    recorded,
 )
 from gora.domain.release_repository import v1alpha1
 from gora.domain.release_repository.canonical import policy_digest
@@ -101,15 +127,45 @@ L10_OTHER_DIGEST = (
     "the commit is the artifact's newest registered candidate, registered with another digest"
 )
 L10_TAG_EXISTS = "the rc tag of the computed version already exists: a tag never moves"
+L10_TAG_FOUND = (
+    "the rc tag of the computed version exists with another commit or message: a tag never "
+    "moves, and nothing is written"
+)
+NOT_SELF_RECORDED = (
+    "the message the rc tag would be written with does not record the version and the digest "
+    "of its candidate, and nothing is written"
+)
 
 CREATE: Literal["create"] = "create"
 PRESENT: Literal["present"] = "present"
+REGISTERED: Literal["registered"] = "registered"
 
 
 class RegistrationError(Exception):
     """The service refuses: the separate shape, an artifact that is not declared, a builder that
-    is decided and not built, a newest rc tag that cannot be used, or an image no adapter reads.
-    The reason names the condition and holds no value of the caller's."""
+    is decided and not built, a newest rc tag that cannot be used, an image no adapter reads, or
+    a message that would not record its candidate. The reason names the condition and holds no
+    value of the caller's."""
+
+
+class TagWriter(Protocol):
+    """The one write of registration: an annotated version tag on a commit (ADR-006).
+
+    The contract every adapter keeps:
+
+    - **Exactly what it is given.** The name, the commit and the message are the caller's, and
+      the adapter writes them as they are; the order of tags and the version are never its own.
+    - **Check-then-act, never a move.** It reads the tag first: found with this commit and this
+      message, it writes nothing and returns it; found with another, it raises
+      ``TagExistsError`` (L10); absent, it writes it. A write is never retried.
+    - **Audited.** Every call that passes the caller's checks records its own events, with no
+      message and no token in them.
+    - **A caller's mistake is a ``ValueError``,** raised before any request.
+    """
+
+    def create_tag(self, name: str, commit: str, message: str) -> Tag:
+        """The tag ``name`` on ``commit`` with ``message``, made by this call or found made so."""
+        ...
 
 
 def _version_tag(value: str) -> str:
@@ -132,9 +188,11 @@ TagName = Annotated[
 
 
 class Registration(BaseModel):
-    """The registration of a build, computed and not written: the body of ``--output json``,
-    which the API's ``POST /v1/projects/{p}/artifacts/{a}/candidates`` with ``validate_only``
-    will serve (ADR-023 section 4). Its schema is ``contracts/schemas/api/v1/register.json``."""
+    """The registration of a build: the body of ``--output json``, which the API's
+    ``POST /v1/projects/{p}/artifacts/{a}/candidates`` will serve, with ``validate_only`` for a
+    dry run (ADR-023 section 4). Its schema is ``contracts/schemas/api/v1/register.json``.
+    ``outcome`` is ``create`` for a dry run that would write the tag, ``registered`` once it is
+    written, and ``present`` for the commit of the newest registered candidate."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -144,7 +202,7 @@ class Registration(BaseModel):
     commit: SourceCommit
     version: RcVersion
     tag: TagName
-    outcome: Literal["create", "present"]
+    outcome: Literal["create", "registered", "present"]
     level: BuildLevel | None
     message: str
     registered: RegisteredCandidate | None
@@ -161,11 +219,19 @@ def register(
     git: str,
     registry: Callable[[str], Registry],
     verifier: BundleVerifier,
+    writer: TagWriter | None = None,
+    audit: AuditLogger | None = None,
 ) -> Registration:
     """The registration of the build of ``artifact`` at ``digest``, for the project ``project``,
     which is also its source: ``host`` is its code host, ``root`` its full local clone and
     ``git`` the absolute name of the git to run. ``head`` is the head of ``main`` to judge at,
-    a full object name the caller has, or None for the host's. Nothing is written."""
+    a full object name the caller has, or None for the host's.
+
+    With no ``writer`` it is the dry run, and nothing is written. With one, a registration of
+    outcome ``create`` is written through it and recorded through ``audit``, which a writer
+    needs (``ValueError`` otherwise, before anything is read)."""
+    if writer is not None and audit is None:
+        raise ValueError("a registration that writes records its event: audit is required")
     for grammar, what, value in ((NAME, "artifact", artifact), (DIGEST, "digest", digest)):
         if not grammar.is_valid(value):
             raise ValueError(f"{what} {grammar.rule}")
@@ -250,7 +316,7 @@ def register(
         digest=digest,
         policy_digest=policy_digest(tree.policy.document, declared.document),
     )
-    return Registration(
+    planned = Registration(
         project=project,
         artifact=artifact,
         digest=digest,
@@ -262,6 +328,42 @@ def register(
         message=message,
         registered=registered,
     )
+    if writer is None:
+        return planned
+    assert audit is not None  # checked first
+    return _write(planned, prefix=prefix, writer=writer, audit=audit)
+
+
+def _write(
+    planned: Registration, *, prefix: str, writer: TagWriter, audit: AuditLogger
+) -> Registration:
+    """Steps 11 to 13: the self-check, the write of the tag, and the event ``registration``."""
+    try:
+        record = recorded(
+            planned.tag, planned.message, artifact=planned.artifact, tag_prefix=prefix
+        )
+    except RecordError:
+        raise RegistrationError(f"{planned.artifact}: {NOT_SELF_RECORDED}") from None
+    if str(record.version) != planned.version or record.digest != planned.digest:
+        raise RegistrationError(f"{planned.artifact}: {NOT_SELF_RECORDED}")
+    try:
+        writer.create_tag(planned.tag, planned.commit, planned.message)
+    except TagExistsError:
+        raise RefusedError("L10", L10_TAG_FOUND) from None
+    written = planned.model_copy(update={"outcome": REGISTERED})
+    # The one event of the service, its action a literal, as the audit guard reads the source
+    # for every action (tests/integration/test_audit_secrets.py).
+    audit.record(
+        "registration",
+        artifact=written.artifact,
+        version=written.version,
+        tag=written.tag,
+        commit=written.commit,
+        digest=written.digest,
+        level=None if written.level is None else written.level.value,
+        outcome=written.outcome,
+    )
+    return written
 
 
 def _registered(newest: Newest) -> RegisteredCandidate:
