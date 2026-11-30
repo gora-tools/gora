@@ -32,6 +32,7 @@ restored (correction)
 **Amended:** 2026-11-29 — the Sigstore adapter's port is the evidence check's `BundleVerifier`
 **Amended:** 2026-11-29 — `gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`
 **Amended:** 2026-11-30 — registration calls the GitHub writer's `create_tag`, through the port `TagWriter`
+**Amended:** 2026-11-30 — a registry read is retried on a transient failure, within the deadline
 
 ---
 
@@ -380,12 +381,29 @@ first of them.
   cap holds and the redirect has no bound of its own; httpx2 sent the `Location` byte for byte,
   without `Authorization`, through `egress.client`, `certifi`'s CA certificates verified the
   storage host, and the body hashed to the blob's digest.
-- **No retry, for any status (test).** Retry semantics are defined per operation (the contract
-  requirements above), and for these there are none: a run stays deterministic, and the caller
-  sees the host's answer. A `403` or a `429` is an error naming the status and, when present, the
-  values of `X-RateLimit-Reset` and `Retry-After`, shown only if they are printable ASCII of at
-  most 64 characters, and no other header; the caller decides what waiting means. A value that
-  holds a token is left out (the note of 2026-11-24 under the next entry).
+- **No retry, for any status, unless an operation's contract states one (test).** Retry
+  semantics are defined per operation (the contract requirements above): a request is sent once,
+  a run stays deterministic and the caller sees the host's answer, unless the operation's
+  contract states a retry, and only the registry adapter's reads do. `BoundedRequest.send` takes
+  `retry`, `False` by default, written once in `egress`. With `True` it is for a `GET` alone (any
+  other method is a caller's `ValueError` before any request) and it sends the request again,
+  at most three attempts in all, after a transport error of the classes `TimeoutException` (a
+  connect, read, write or pool timeout), `ReadError` and `RemoteProtocolError`, or an answer of
+  `502`, `503` or `504`; for a request given a redirect, the same faults of the followed request
+  too, and then the whole request is sent again from the first host, since a signed `Location`
+  expires. Never retried: every other status (`500`, `404`, `429`, `401` and `403` among them),
+  a `ConnectError` (httpx2 raises a refused certificate as one), every refusal of an answer (an
+  encoded body, a body over the cap, a refused redirect), an invalid URL and the deadline's own
+  error. The pauses are fixed, 1 s before the second attempt and 2 s before the third, with no
+  jitter, and every attempt, pause and body is within the one deadline of 60 s, counted from the
+  start of the first attempt; a pause that would end past it is not taken, and the error of the
+  last attempt is raised. On success the caller sees the answer and nothing else, no line
+  printed; on failure, the error of the last attempt as it reads without a retry, followed by
+  ` (after <n> attempts)` when more than one was made. A `403` or a `429` is an error naming the
+  status and, when present, the values of `X-RateLimit-Reset` and `Retry-After`, shown only if
+  they are printable ASCII of at most 64 characters, and no other header; the caller decides
+  what waiting means. A value that holds a token is left out (the note of 2026-11-24 under the
+  next entry).
 - **A message holds no token, no query string and nothing httpx2 wrote (test).** It names the
   operation and the refusal's rule, and the host's own text only where it reports an error
   status, and then only as the `message` field of its JSON body, when that is printable ASCII of
@@ -421,8 +439,8 @@ first of them.
   reader and the writer, `slack.com` for the Slack adapter (ADR-015). No constructor takes a URL
   or a client, so a token reaches that host or the call is refused. Every outbound client of
   GORA is built in one module, `gora.adapters.egress`: `trust_env` off, no proxy, no redirect
-  followed, no retry, HTTP/1.1, and a TLS context made there, with the certificate and the host
-  name verified, TLS 1.2 at the least, `VERIFY_X509_STRICT`, and the CA certificates of
+  followed, no retry but the one an operation's contract states, HTTP/1.1, and a TLS context
+  made there, with the certificate and the host name verified, TLS 1.2 at the least, `VERIFY_X509_STRICT`, and the CA certificates of
   `certifi`, pinned with hashes in `uv.lock`, and no others: the machine's trust store is not
   read. No variable of the environment reaches a client: not `HTTPS_PROXY`, `HTTP_PROXY` or
   `ALL_PROXY`, each of which sends the connection, and the token, to the proxy it names, and not
@@ -752,12 +770,18 @@ and `bundles(digest)`, the bytes of each Sigstore bundle attached to it.
   its verified payload (the Sigstore adapter, ADR-005). The referrers API is not asked: GHCR does
   not serve it.
 - **Bounded.** Every request goes through `egress`, with its deadline, its cap on a body and its
-  cap on a path; a blob's one redirect is the exception the redirect bullet above states. The
-  fallback index holds at most 30 entries, 10 times the most measured (3, for a platform
-  manifest: a signature, a provenance and an SBOM); more is an error.
+  cap on a path; a blob's one redirect is the exception the redirect bullet above states. Every
+  request is retried as the rule of the "No retry" bullet says: the token, a manifest by digest,
+  the fallback index, an artifact manifest and a blob, each a `GET` that changes nothing on the
+  host, and each answer checked against what was asked, so a second answer can only be the same
+  bytes or a refusal; the fallback index is a tag and may be newer on a later attempt, as it is
+  on a re-run of the job. The fallback index holds at most 30 entries, 10 times the most
+  measured (3, for a platform manifest: a signature, a provenance and an SBOM); more is an
+  error.
 - **Contract.** Input: a digest (`DIGEST`). Output: bytes, each checked against its digest.
-  Side effects: none; the adapter writes nothing. Retry: none. Authorization: an anonymous token
-  for one repository, sent to `ghcr.io` only.
+  Side effects: none; the adapter writes nothing.
+  Retry: at most three attempts of a request, after a timeout, a read error, a protocol error
+  or a `502`, `503` or `504`, and within the one deadline of 60 s. Authorization: an anonymous token for one repository, sent to `ghcr.io` only.
 
 *Enforcement class:* `test` — `tests/unit/test_registry.py`, on answers recorded from GHCR.
 

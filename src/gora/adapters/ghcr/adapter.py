@@ -26,6 +26,14 @@ bytes of each Sigstore bundle attached to it.
 - **Bounded.** Every request is sent by ``gora.adapters.egress.BoundedRequest``, and a blob's
   one redirect is the exception that module states. The adapter takes no URL and no client,
   only, for a test, a transport.
+- **Retried.** Every request is sent with ``retry=True``, the one caller that is: the token, a
+  manifest, the fallback index, an artifact manifest and a blob are each a ``GET`` that changes
+  nothing, and each answer is checked against what was asked, so a second answer can only be
+  the same bytes or a refusal. A transient fault (a timeout, a read error, a protocol error, a
+  ``502``, ``503`` or ``504``) is asked again, at most three attempts within the one deadline,
+  as ``egress`` states; every other failure is one attempt, as before. A fault that outlasts
+  them is the error of the last attempt followed by ``(after <n> attempts)``, and a re-run is
+  the answer.
 """
 
 import hashlib
@@ -206,7 +214,7 @@ class GhcrRegistry:
         is one, for its type, which must be among ``types``, and as a JSON object."""
         path = self._manifest_path(reference)
         operation = f"GET {path}"
-        answer = self._requests().send("GET", path)
+        answer = self._requests().send("GET", path, retry=True)
         data = _checked(operation, lambda: self._typed(answer, digest, types))
         return answer.body, data
 
@@ -277,7 +285,7 @@ class GhcrRegistry:
     def _blob(self, digest: str, size: int) -> bytes:
         path = f"/v2/{self._repository}/blobs/{digest}"
         operation = f"GET {path}"
-        answer = self._requests().send("GET", path, redirect=STORAGE_API)
+        answer = self._requests().send("GET", path, redirect=STORAGE_API, retry=True)
         if _sha256(answer.body) != digest:
             raise RegistryError(f"{operation} failed: unexpected response ({NOT_THE_BLOB})")
         if len(answer.body) != size:
@@ -306,7 +314,7 @@ class GhcrRegistry:
         ``Authorization``; the token is no more than the credential of the requests after it."""
         params = {"scope": f"repository:{self._repository}:pull", "service": GHCR_HOST}
         # A 401 or a 403 is an error whose words egress writes, from ``_GHCR_TOKEN.refusals``.
-        answer = self._anonymous.send("GET", TOKEN_PATH, params=params)
+        answer = self._anonymous.send("GET", TOKEN_PATH, params=params, retry=True)
         return _checked(f"GET {TOKEN_PATH}", lambda: self._read_token(answer))
 
     @staticmethod

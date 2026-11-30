@@ -13,8 +13,9 @@ the Slack adapter and the registry adapter is built here:
 - The transport is TLS over an explicit context, ``tls_context``: certificate and host name
   verified, TLS 1.2 at the least, the strict checks of X.509, and the CA certificates of
   ``certifi`` and no others. The machine's trust store is not read.
-- No proxy, no retry, HTTP/1.1, and no redirect is followed (``BoundedRequest`` refuses a 3xx
-  by name), with one exception, below.
+- No proxy, no connection retry (``retries=0``), HTTP/1.1, and no redirect is followed
+  (``BoundedRequest`` refuses a 3xx by name), with one exception, below. A request is sent once,
+  with one opt-in, ``retry``, below.
 
 A caller passes no URL: each adapter holds its host as a constant. ``transport`` is a seam for
 tests, which hand over ``httpx2.MockTransport``; no production caller passes one.
@@ -79,8 +80,24 @@ rate limit, the shapes of its tokens and, for a status, the words its error adds
   has no prefix and is shorter than the whole is not detected: the host is the one the adapter
   names in code, over verified TLS. For a status the ``Host`` names in ``refusals``, the error
   ends with those words, which are the code's and not the host's;
-- no retry, for any status: a run stays deterministic and the caller sees the host's answer
-  (ADR-006: retry semantics are defined per operation, and for these there are none).
+- no retry, for any status, unless the caller passes ``retry=True`` (ADR-006: retry semantics
+  are defined per operation, and only the registry adapter's reads state one). A run stays
+  deterministic and the caller sees the host's answer. ``retry=True`` is for a ``GET`` alone
+  (any other method is a caller's ``ValueError`` before any request) and sends the request
+  again, at most ``ATTEMPTS`` attempts in all, only after a transport error of the classes
+  ``httpx2.TimeoutException``, ``httpx2.ReadError`` and ``httpx2.RemoteProtocolError``, or an
+  answer of status 502, 503 or 504; for a request given ``redirect``, the same faults of the
+  followed request too, and the whole request is then sent again from the first host, which
+  gives a new ``Location``. Never retried: any other status (500, 404, 429, 401 and 403
+  among them), an ``httpx2.ConnectError`` (httpx2 raises a refused certificate as one, which
+  must stay one attempt), a refused answer (an encoded body, a body over the cap, a refused
+  redirect), ``httpx2.InvalidURL`` and the deadline's own error. Before the second attempt the
+  request waits ``PAUSES[0]`` seconds, before the third ``PAUSES[1]``, fixed, with no jitter;
+  every attempt, pause and body is within the one ``DEADLINE``, counted from the start of the
+  first attempt, and a pause that would end past it is not taken: the last error is raised. The
+  caller sees the answer on success and nothing else (no line is printed); on failure, the error
+  of the last attempt as it reads without ``retry``, followed by `` (after <n> attempts)`` when
+  more than one attempt was made.
 
 The boundary is the adapters': whatever goes wrong in a request, a transport error, a URL httpx2
 refuses, a stream the transport handed over already read or closed, or a refused answer, leaves
@@ -101,6 +118,10 @@ import certifi
 import httpx2
 
 DEADLINE = 60.0  # seconds: 48x the slowest measured answer, 1.25 s for 8,424 refs (ADR-006)
+ATTEMPTS = 3  # a request given ``retry``: at most this many attempts in all (ADR-006)
+PAUSES = (1.0, 2.0)  # seconds before the second and the third attempt: fixed, no jitter
+_RETRIED_STATUSES = frozenset({502, 503, 504})
+_RETRIED_ERRORS = (httpx2.TimeoutException, httpx2.ReadError, httpx2.RemoteProtocolError)
 MAX_BODY = 64 * 1024 * 1024  # bytes: 17x the largest measured, 3.86 MB for 8,424 refs
 MAX_PATH = 2048  # characters: 5.6x the longest path an operation builds, 366 (ADR-006)
 
@@ -191,7 +212,8 @@ def tls_context() -> ssl.SSLContext:
 
 def default_transport() -> httpx2.BaseTransport:
     """The transport every outbound client uses when it is given none, written once: TLS over
-    ``tls_context``, no environment, no retry, HTTP/1.1."""
+    ``tls_context``, no environment, no connection retry (``retries=0``: ``BoundedRequest``'s own
+    ``retry`` is the only one), HTTP/1.1."""
     return httpx2.HTTPTransport(
         verify=tls_context(), trust_env=False, retries=0, http1=True, http2=False
     )
@@ -259,6 +281,20 @@ def _now() -> float:
     return time.monotonic()
 
 
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+class _TransientError(Exception):
+    """A fault of one attempt that ``retry`` asks to be tried again: the message of the host's
+    error it would have been, and the cause that error would chain, as ``__cause__``. Never
+    leaves ``BoundedRequest.send``."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 class BoundedRequest:
     """One client, the bounds above, and the answers of the host as ``Answer``."""
 
@@ -284,9 +320,19 @@ class BoundedRequest:
         json: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
         redirect: str | None = None,
+        retry: bool = False,
     ) -> Answer:
-        """One request, one answer. Every status of 400 or more, and every 3xx, is the host's
-        error naming ``method path``; no status is an answer but one below 400.
+        """One request, one answer, unless ``retry``. Every status of 400 or more, and every
+        3xx, is the host's error naming ``method path``; no status is an answer but one below
+        400.
+
+        ``retry`` is False unless an operation's contract states one (ADR-006), and then one
+        request is sent, as for every caller before it. With ``retry=True`` the request is sent
+        again after a transient fault, as the module's docstring says: at most ``ATTEMPTS``
+        attempts, ``PAUSES`` between them, all within the one ``DEADLINE``; a failure is the
+        error of the last attempt followed by `` (after <n> attempts)`` when more than one was
+        made. ``retry=True`` with a method other than ``GET`` is a ``ValueError`` before any
+        request: a write is never retried here.
 
         ``redirect`` is the one exception, and only for a request that is given it: the address
         of one host, ``https://`` and its name, a constant of the adapter. A 3xx is then followed
@@ -307,9 +353,55 @@ class BoundedRequest:
             raise ValueError('a request path must begin with "/"')
         if len(path) > MAX_PATH:
             raise ValueError(f"a request path is over the cap of {MAX_PATH} characters")
+        if retry and method != "GET":
+            raise ValueError("only a GET is retried: a write is never sent again by egress")
         authority = None if redirect is None else _authority(redirect)
         operation = f"{method} {path}"
         started = _now()
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                return self._attempt(
+                    method,
+                    operation,
+                    path,
+                    json=json,
+                    params=params,
+                    authority=authority,
+                    started=started,
+                    retry=retry,
+                )
+            except _TransientError as transient:
+                if attempts < ATTEMPTS and self._pause(PAUSES[attempts - 1], started):
+                    continue
+                message, cause = transient.message, transient.__cause__
+            # Raised outside the handler, so that nothing of the fault but its cause is chained.
+            suffix = f" (after {attempts} attempts)" if attempts > 1 else ""
+            raise self._host.error(f"{message}{suffix}") from cause
+
+    def _pause(self, seconds: float, started: float) -> bool:
+        """Wait ``seconds`` before the next attempt, unless the pause would end past the
+        deadline of the request; whether it was taken."""
+        if _now() + seconds - started > DEADLINE:
+            return False
+        _sleep(seconds)
+        return True
+
+    def _attempt(
+        self,
+        method: str,
+        operation: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None,
+        params: dict[str, str] | None,
+        authority: str | None,
+        started: float,
+        retry: bool,
+    ) -> Answer:
+        """One attempt: the request and, when it is given ``redirect``, its followed request. A
+        transient fault is ``_TransientError`` when ``retry`` and the host's error otherwise."""
         answer: Answer | None = None
         location: httpx2.URL | None = None
         try:
@@ -328,20 +420,29 @@ class BoundedRequest:
         except httpx2.InvalidURL as exc:
             raise self._host.error(f"{operation} failed: invalid URL") from exc
         except (httpx2.HTTPError, httpx2.StreamError) as exc:  # a stream a hook read or closed
-            raise self._host.error(f"{operation} failed: {type(exc).__name__}") from exc
+            message = f"{operation} failed: {type(exc).__name__}"
+            if retry and isinstance(exc, _RETRIED_ERRORS):
+                raise _TransientError(message) from exc
+            raise self._host.error(message) from exc
         if answer is None:
             assert location is not None  # a 3xx with ``redirect`` given, and nothing else
             followed = f"{operation} via {authority}"
-            answer = self._follow(method, followed, location, started)
+            answer = self._follow(method, followed, location, started, retry)
             if answer.status < 400:
                 return answer
-            raise self._host.error(f"{followed} -> {answer.status}")  # the status alone
+            message = f"{followed} -> {answer.status}"  # the status alone
+            if retry and answer.status in _RETRIED_STATUSES:
+                raise _TransientError(message)
+            raise self._host.error(message)
         if answer.status < 400:
             return answer
-        raise self._host.error(
+        message = (
             f"{operation} -> {answer.status}{self.host_text(answer)}{self._rate_limit(answer)}"
             f"{self._refusal(answer)}"
         )
+        if retry and answer.status in _RETRIED_STATUSES:
+            raise _TransientError(message)
+        raise self._host.error(message)
 
     def _location(self, operation: str, response: httpx2.Response, authority: str) -> httpx2.URL:
         """The ``Location`` of a 3xx, parsed once by ``httpx2.URL``, when it is the one the
@@ -379,10 +480,13 @@ class BoundedRequest:
             raise refused(f"appends more than {MAX_PATH} characters to the host")
         return url
 
-    def _follow(self, method: str, operation: str, location: httpx2.URL, started: float) -> Answer:
+    def _follow(
+        self, method: str, operation: str, location: httpx2.URL, started: float, retry: bool
+    ) -> Answer:
         """The one followed request, sent with the URL that was checked: a client of its own
         over the same transport, no header of the first request, the first request's deadline,
-        and no redirect after it."""
+        and no redirect after it. A transient fault of it is ``_TransientError`` when ``retry``,
+        chaining nothing: the cause could hold the ``Location``."""
         try:
             with (
                 client(timeout=self._timeout, headers={}, transport=self._transport) as http,
@@ -397,7 +501,10 @@ class BoundedRequest:
         except httpx2.InvalidURL:
             raise self._host.error(f"{operation} failed: invalid URL") from None
         except (httpx2.HTTPError, httpx2.StreamError) as exc:
-            raise self._host.error(f"{operation} failed: {type(exc).__name__}") from None
+            message = f"{operation} failed: {type(exc).__name__}"
+            if retry and isinstance(exc, _RETRIED_ERRORS):
+                raise _TransientError(message) from None
+            raise self._host.error(message) from None
 
     def host_text(self, answer: Answer) -> str:
         """``: <text>``, the text field of the host's JSON body when it is safe to show, else
