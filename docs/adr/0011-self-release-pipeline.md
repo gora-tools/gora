@@ -69,7 +69,7 @@ Constraints from existing ADRs:
 The release artifact is the GORA container image built from
 `deployments/docker/Dockerfile`, published to GHCR at
 `ghcr.io/gora-tools/gora`. Release identity is the image **digest** (`sha256:…`),
-per ADR-003. The semantic version tag (e.g. `0.2.0-rc.1`, `0.2.0`) is human-facing only.
+per ADR-003. The semantic version tag (e.g. `1.2.3-rc.1`, `1.2.3`) is human-facing only.
 
 ### Trigger
 
@@ -79,7 +79,7 @@ no build. The existing CI workflow (lint/format/type/test) continues to run on p
 request to `main` and is unchanged.
 
 *Superseded 2026-10-02 (see Amendments and ADR-018 section 7):* only a release-candidate tag
-(`v0.2.0-rc.1`) builds; a final tag such as `v0.2.0` never builds, the final release is a retag
+builds; a final tag such as `v0.2.0` never builds, the final release is a retag
 of the verified candidate digest.
 
 *Amended 2026-10-03 (ADR-022):* the build runs on a commit to `main` that changed GORA's inputs;
@@ -282,8 +282,8 @@ by hand and the tag starts the build; the tags pushed so far stay valid.
 
 ADR-024 decides the versions and the order of promotion. GORA's stages are `dev`, `staging` and
 `prod`, and GORA's release pipeline runs the version `prod` holds; a candidate's version is
-`X.Y.Z-rc`, and the final tag `vX.Y.Z` is created when the version enters `prod`. The rc tags
-`v0.2.0-rc.1` to `v0.2.0-rc.6` are not candidates of the model; GORA's policy declares the
+`X.Y.Z-rc`, and the final tag `vX.Y.Z` is created when the version enters `prod`. The
+hand-pushed tags are not candidates of the model; GORA's policy declares the
 initial version `0.2.1`, which orders after them (ADR-024 section 9). The section "Digest
 flow" also gains a pointer to ADR-019 section 2 and ADR-023: the manifest changes only through a
 pull request, and registration replaces `cut-rc`.

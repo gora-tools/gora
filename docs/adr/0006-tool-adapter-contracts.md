@@ -264,7 +264,7 @@ first of them.
   and `page=2`, which answered the same 3.86 MB with no `Link`). No match is `200 []`. The prefix
   is a string prefix: `tags/v` matches `refs/tags/vnext`. A response with a `Link` header is
   refused, since it means the endpoint changed, and following it would be the code guessing
-  (test). gora's own `v0.2.0-rc.1` to `v0.2.0-rc.6` are lightweight tags, and outside the rc
+  (test). gora's hand-pushed tags are lightweight tags, and outside the rc
   grammar. The old name of a renamed repository answers `301` with a `Location` of
   `/repositories/{id}`.
 - **Bounds on every request of both objects, in one core (test).** httpx2's timeout, 10 s, for the

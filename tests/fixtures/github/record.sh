@@ -22,7 +22,6 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 fixtures="gora-tools/gora-fixtures"
 old_name="gora-tools/gora-fixtures-before"
-gora="gora-tools/gora"
 
 # The annotated tag objects of the fixture repository, read from its matching-refs/tags/v on
 # 2026-11-14: v0.0.1-rc, v0.0.2-rc and v0.0.3-rc. The last sha names no object.
@@ -98,4 +97,3 @@ record ref-tag-v0.0.3-rc 200 fetch_following "repos/$fixtures/git/ref/tags/v0.0.
 record ref-tag-v0.0.4-rc 200 fetch_following "repos/$fixtures/git/ref/tags/v0.0.4-rc"
 record ref-tag-v0.0.1 404 fetch_following "repos/$fixtures/git/ref/tags/v0.0.1"
 record ref-tag-unknown 404 fetch_following "repos/$fixtures/git/ref/tags/v9.9.9-rc"
-record gora-tag-refs 200 fetch_following "repos/$gora/git/matching-refs/tags/v"

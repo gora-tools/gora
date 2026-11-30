@@ -520,12 +520,6 @@ named unless the project has only one.
 The model is decided; the implementation follows ADR-018, ADR-023 and ADR-024. What is not
 built yet, and how the gap is held until it is:
 
-- The operator pushed `v0.2.0-rc.1` to `v0.2.0-rc.6` by hand, lightweight, and each started the
-  build (ADR-011). None is a candidate, since GORA registered none (ADR-024 section 9), and no
-  version tag is pushed by hand any more: only GORA creates them (L10). In the model the build
-  runs on `main` and GORA creates the annotated tag `vX.Y.Z-rc`: the build exists (`build.yml`,
-  below), registration's write does not: `gora register --dry-run` computes the registration and
-  writes nothing, so nothing registers a candidate of GORA.
 - GORA's own release files exist: `release-policy.yaml` (`dev` auto, `staging` and `prod`
   approval, `smoke` in each), `artifacts/gora/artifact.yaml` (initial version `0.2.1-rc`) and
   `.github/CODEOWNERS`; `release-manifest.yaml`, the code of v0.1 and its schema are deleted

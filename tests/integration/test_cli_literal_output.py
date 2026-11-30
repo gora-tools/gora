@@ -394,12 +394,12 @@ def test_version_shows_the_revision_and_the_version_on_stdout(
 ) -> None:
     revision = "0123456789abcdef0123456789abcdef01234567"
     monkeypatch.setenv("GORA_REVISION", revision)
-    monkeypatch.setenv("GORA_VERSION", "0.2.0-rc.7")
+    monkeypatch.setenv("GORA_VERSION", "1.2.3-rc.7")
 
     result = runner.invoke(app, ["version"])
 
     assert result.exit_code == 0
-    assert result.stdout == f"revision: {revision}\nversion:  0.2.0-rc.7\n"
+    assert result.stdout == f"revision: {revision}\nversion:  1.2.3-rc.7\n"
     assert result.stderr == ""
 
 

@@ -28,7 +28,6 @@ FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "github"
 
 FIXTURES = "gora-tools/gora-fixtures"
 OLD_NAME = "gora-tools/gora-fixtures-before"
-GORA = "gora-tools/gora"
 SENTINEL = "ghs_-fake-sentinel-reader-1"
 
 COMMIT = "51c9f03ab5fdfb0ddd440eecd0dde61ba5bb7e01"
@@ -41,7 +40,6 @@ REPO_PATH = f"/repos/{FIXTURES}"
 REF_MAIN = f"{REPO_PATH}/git/ref/heads/main"
 TAG_REFS = f"{REPO_PATH}/git/matching-refs/tags/v"
 TAG_REFS_NONE = f"{REPO_PATH}/git/matching-refs/tags/fixture/v"
-GORA_TAG_REFS = f"/repos/{GORA}/git/matching-refs/tags/v"
 
 
 def tag_path(sha: str) -> str:
@@ -417,7 +415,8 @@ FIXTURE_NAMES = ("v0.0.1-rc", "v0.0.2-rc", "v0.0.3-rc", "v0.0.4-rc", "vnext")
 
 def test_the_names_are_the_refs_the_host_matched_in_its_one_response() -> None:
     """``vnext`` is among them: the prefix is a string prefix, and which names are version tags
-    is the domain's to decide."""
+    is the domain's to decide. Two of the names, ``v0.0.4-rc`` and ``vnext``, are lightweight
+    tags, read like any other."""
     host = answering(TAG_REFS, "tag-refs")
 
     assert reader_on(host).tag_names("") == FIXTURE_NAMES
@@ -432,14 +431,6 @@ def test_a_prefix_with_no_match_is_no_name() -> None:
     host = answering(TAG_REFS_NONE, "tag-refs-none")
 
     assert reader_on(host).tag_names("fixture/") == ()
-
-
-def test_the_names_of_lightweight_tags_are_the_same_as_any() -> None:
-    host = answering(GORA_TAG_REFS, "gora-tag-refs")
-
-    names = reader_on(host, GORA).tag_names("")
-
-    assert names == tuple(f"v0.2.0-rc.{n}" for n in range(1, 7))
 
 
 @pytest.mark.parametrize("prefix", ["api", "API/", "a b/", "/", "a/b/", "../"])

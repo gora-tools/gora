@@ -157,7 +157,7 @@ def rc_tag(tag_prefix: str, version: Version) -> str:
 def newest_rc_tag(names: Iterable[str], *, artifact: str, tag_prefix: str) -> str | None:
     """The name among ``names`` of the rc tag with the highest version, or None when none is one.
 
-    A name counts when it is ``rc_tag(tag_prefix, v)`` for an rc version ``v``: ``v0.2.0-rc.1``,
+    A name counts when it is ``rc_tag(tag_prefix, v)`` for an rc version ``v``: ``v1.2.3-rc.1``,
     ``vnext``, a final ``v1.0.0`` and a name under another prefix are not rc tags. The versions
     are compared as ``Version`` orders them, whatever the order of ``names``. ``tag_prefix`` is
     checked as ``recorded`` checks it.

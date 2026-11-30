@@ -119,27 +119,27 @@ def test_plain_of_nothing_is_empty() -> None:
 
 def test_promoted() -> None:
     fake = FakePoster()
-    Notifier(fake, "C1").promoted("staging", "0.2.0-rc.5", "sha256:abc")
+    Notifier(fake, "C1").promoted("staging", "1.2.3-rc.5", "sha256:abc")
     assert _only(fake) == Notification(
-        summary=(_w("Promoted "), _v("0.2.0-rc.5"), _w(" to "), _v("staging")),
+        summary=(_w("Promoted "), _v("1.2.3-rc.5"), _w(" to "), _v("staging")),
         detail=(_w("Digest: "), _d("sha256:abc")),
     )
 
 
 def test_rolled_back() -> None:
     fake = FakePoster()
-    Notifier(fake, "C1").rolled_back("staging", "0.2.0-rc.4", "sha256:abc")
+    Notifier(fake, "C1").rolled_back("staging", "1.2.3-rc.4", "sha256:abc")
     assert _only(fake) == Notification(
-        summary=(_w("Rolled back "), _v("staging"), _w(" to "), _v("0.2.0-rc.4")),
+        summary=(_w("Rolled back "), _v("staging"), _w(" to "), _v("1.2.3-rc.4")),
         detail=(_w("Digest: "), _d("sha256:abc")),
     )
 
 
 def test_promotion_pr() -> None:
     fake = FakePoster()
-    Notifier(fake, "C1").promotion_pr("staging", "0.2.0-rc.5", "sha256:abc", "https://h/o/r/pull/7")
+    Notifier(fake, "C1").promotion_pr("staging", "1.2.3-rc.5", "sha256:abc", "https://h/o/r/pull/7")
     assert _only(fake) == Notification(
-        summary=(_w("Promotion PR for "), _v("0.2.0-rc.5"), _w(" to "), _v("staging")),
+        summary=(_w("Promotion PR for "), _v("1.2.3-rc.5"), _w(" to "), _v("staging")),
         detail=(_w("Digest: "), _d("sha256:abc")),
         link="https://h/o/r/pull/7",
     )
