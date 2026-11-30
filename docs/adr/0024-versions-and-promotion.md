@@ -9,6 +9,7 @@
 **Amended:** 2026-10-10 — `promote --open-pr` is removed with manifest v0.1 (ADR-026)
 **Amended:** 2026-10-11 — the first candidate; `stable` before it (correction)
 **Amended:** 2026-10-16 — GORA's initial version is written `0.2.1-rc` (correction)
+**Amended:** 2026-11-30 — section 9: a sentence about tags that no longer exist is removed
 
 ---
 
@@ -280,10 +281,7 @@ for a retirement and `migrate: <from> to <to>` for a migration of GORA's files.
   pull request, a digest that `prod` held before and that is not rejected, and asks for the
   rollback to it (L18), which that digest carries out. A further reviewed pull request removes
   the name once the rollback is merged. The workflow is code, not a release file (L16).
-- The tags `v0.2.0-rc.1` to `v0.2.0-rc.6`, pushed by the operator before registration exists, are
-  not candidates of this model: five of them name commits that are not on `main`, and GORA
-  registered none. None of them enters `prod`, and `v0.2.0` is never created. GORA's policy declares
-  the initial version `0.2.1` (section 1), which orders after all of them; the stage entries set
+- GORA's policy declares the initial version `0.2.1-rc` (section 1); the stage entries set
   before GORA's first registered candidate are older than every registered candidate (section 3).
 
   *Amended 2026-10-09 (correction):* all six tags name commits on `main`, in its first-parent
@@ -483,7 +481,7 @@ which today's `promote --open-pr` does not yet follow; the declaration that leav
 
 ### 2026-10-09 — the rc tags are on `main`; registration alone decides
 
-A correction: section 9 said that five of the tags `v0.2.0-rc.1` to `v0.2.0-rc.6` name commits
+A correction: section 9 said that five of the hand-pushed tags name commits
 that are not on `main`. All six do, in first-parent order. The decision stands on the other
 reason: GORA registered none of them (L10). The same fact in ADR-022 section 4 is corrected.
 

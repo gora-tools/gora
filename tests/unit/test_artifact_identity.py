@@ -158,8 +158,8 @@ def test_outside_a_release_image_the_revision_is_unknown_and_the_version_not_set
 
 
 def test_the_revision_and_the_version_come_from_the_environment() -> None:
-    environ = {"GORA_REVISION": REVISION, "GORA_VERSION": "0.2.0-rc.7"}
-    assert build_info(environ) == BuildInfo(revision=REVISION, version="0.2.0-rc.7")
+    environ = {"GORA_REVISION": REVISION, "GORA_VERSION": "1.2.3-rc.7"}
+    assert build_info(environ) == BuildInfo(revision=REVISION, version="1.2.3-rc.7")
 
 
 def test_an_empty_value_counts_as_absent() -> None:

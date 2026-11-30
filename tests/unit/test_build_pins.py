@@ -2963,7 +2963,7 @@ def test_the_base_guard_accepts_main(tmp_path: Path) -> None:
         "refs/heads/main/x",
         "refs/heads/Main",
         "refs/tags/main",
-        "refs/tags/v0.2.0-rc.1",
+        "refs/tags/v1.2.3-rc.1",
         "refs/pull/1/merge",
         "main",
         "",

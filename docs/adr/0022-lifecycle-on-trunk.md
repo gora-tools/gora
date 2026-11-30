@@ -35,7 +35,7 @@ The ADR set says what a promoted artifact is (ADR-003, ADR-004), when a digest i
 (ADR-019). It leaves the lifecycle around them open:
 
 - When a candidate comes into existence, and who creates its tag. Today the operator pushes
-  `v0.2.0-rc.N` by hand and the tag starts the build (ADR-011).
+  a hand-pushed tag and the tag starts the build (ADR-011).
 - Whether a candidate is written into the manifest. If it is, every merge to `main` needs a
   pull request to the manifest (ADR-019 section 2 left this open).
 - How promotion stays linear while `main` keeps moving: which candidate may become final when
@@ -159,7 +159,7 @@ resolved" covers a pull request's commits, not its description (checked 2026-11-
 - A build that fails produces no candidate and no tag. `main` is red and is fixed forward.
 
 *Amended 2026-10-08 (ADR-024 section 9):* "The rc tags that exist before registration is
-implemented count as registered" is replaced. The tags `v0.2.0-rc.1` to `v0.2.0-rc.6` are not
+implemented count as registered" is replaced. The hand-pushed tags are not
 candidates of the model: GORA registered none. GORA's policy declares the initial version
 `0.2.1`, which orders after all of them, and GORA's first candidate is the first commit merged
 to `main` after its artifact is declared.
@@ -768,8 +768,8 @@ while GORA's App is not.
 
 ### 2026-10-09 — the rc tags are on `main`; registration alone decides
 
-A correction: the note of 2026-10-08 in section 4 said that five of the tags `v0.2.0-rc.1` to
-`v0.2.0-rc.6` name commits that are not on `main`. All six do, in first-parent order (ADR-024,
+A correction: the note of 2026-10-08 in section 4 said that five of the hand-pushed tags
+name commits that are not on `main`. All six do, in first-parent order (ADR-024,
 amendment of 2026-10-09), and the note now gives the one reason that holds: GORA registered
 none of them.
 

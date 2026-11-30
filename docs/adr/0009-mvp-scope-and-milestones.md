@@ -152,14 +152,14 @@ for durable orchestration. A workflow that does is decided in its own ADR.
 
 ### 2026-10-02 — Milestone 3 exit, and the order of work to reach it
 
-GORA has cut and promoted its own candidates (`0.2.0-rc.5` is in `dev` and `staging`), but by
+GORA has cut and promoted its own candidates (the build of a hand-pushed tag is in `dev` and `staging`), but by
 hand through the CLI, without verified evidence, and never to a final release. Milestone 3 is
 therefore redefined by the real scenario it must demonstrate, and in practice it absorbs the
 promotion-PR part of Milestone 4:
 
 **Exit:** GORA releases its own `0.2.0` through its own mechanism, end to end:
 
-1. A pushed `v0.2.0-rc.N` tag builds one image; its signature, provenance and SBOM are
+1. A hand-pushed tag builds one image; its signature, provenance and SBOM are
    attached to the digest (ADR-011, ADR-018 section 2). *(Amended 2026-10-03: one image
    index for `linux/amd64` and `linux/arm64`, ADR-021.)*
 2. `cut-rc` records that digest only after GORA has verified the evidence (ADR-018 section 4).

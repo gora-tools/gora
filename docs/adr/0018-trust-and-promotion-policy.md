@@ -289,17 +289,17 @@ in ADR-003.
 ### 7. Release mechanics: one build per candidate, the final is a retag
 
 *Added 2026-10-02.* The release workflow (ADR-011) builds an image on a pushed `v*` tag. Today
-that includes a final tag such as `v0.2.0`, which would build a **new** image for the final
+that includes a final tag such as `v1.2.3`, which would build a **new** image for the final
 release: a different digest from the one that passed every stage. That is the rebuild ADR-004
 forbids. The mechanics are therefore fixed as follows:
 
 - **A build happens only for a release candidate.** The release workflow runs on a git tag
-  `v<version>` whose version has a pre-release part (`v0.2.0-rc.3`), and refuses, as its first
+  `v<version>` whose version has a pre-release part (`v1.2.3-rc.1`), and refuses, as its first
   step, a version without one. A final tag never reaches a build.
 - **The final release is a retag, performed by GORA, after review.** The final promotion is a
   promotion PR like any other (ADR-013): it records the final version on the digest that
   reached the last stage before the final one (section 4). When that PR is merged, GORA
-  - adds the registry tag `<version>` (`0.2.0`) to that same digest, through a bounded registry
+  - adds the registry tag `<version>` (`1.2.3`) to that same digest, through a bounded registry
     adapter (ADR-006): it reads the existing manifest by digest and writes it under the new
     tag, never pushes new content;
   - creates the git tag `v<version>` on the merge commit of the promotion PR, through the

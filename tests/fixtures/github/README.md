@@ -17,7 +17,6 @@ the host sent them.
 | Repository | Id | Why |
 | --- | --- | --- |
 | `gora-tools/gora-fixtures` | 1457970812 | created by the maintainer on 2026-11-14 as `gora-fixtures-before`, then renamed; public; holds the tags below |
-| `gora-tools/gora` | 1205220004 | GORA's own repository: its `v0.2.0-rc.1` to `v0.2.0-rc.6` are lightweight and outside the rc grammar |
 | `gora-tools/gora-sandbox` | 1476071550 | created by the maintainer on 2026-11-28, public, with gora's rulesets (gora-infra); holds `v0.0.1-rc`, made by the rehearsal's first run |
 
 ## The tags of `gora-fixtures`
@@ -86,7 +85,6 @@ gh repo rename gora-fixtures -R "$R" --yes
 | `ref-tag-v0.0.4-rc.http` | `GET .../git/ref/tags/v0.0.4-rc` | the ref of a lightweight tag: its object has the type `commit` |
 | `ref-tag-v0.0.1.http` | `GET .../git/ref/tags/v0.0.1` | `v0.0.1` is a prefix of the existing `v0.0.1-rc` and answers the real 404: the endpoint matches a name exactly |
 | `ref-tag-unknown.http` | `GET .../git/ref/tags/v9.9.9-rc` | a tag that does not exist: the real 404 |
-| `gora-tag-refs.http` | `GET /repos/gora-tools/gora/git/matching-refs/tags/v` | six lightweight refs, `v0.2.0-rc.1` to `v0.2.0-rc.6` |
 
 Tagger names, e-mail addresses and node ids in the bodies are the host's, as it answered.
 

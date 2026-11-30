@@ -160,7 +160,7 @@ def test_the_newest_rc_tag_is_the_highest_version_whatever_the_host_s_order(
     ("names", "prefix"),
     [
         pytest.param([], "", id="no-name"),
-        pytest.param(["v0.2.0-rc.1", "v0.2.0-rc.6"], "", id="a-pre-release-with-a-suffix"),
+        pytest.param(["v1.2.3-rc.1", "v1.2.3-rc.6"], "", id="a-pre-release-with-a-suffix"),
         pytest.param(["vnext", "v", "vv0.1.0-rc"], "", id="not-a-version"),
         pytest.param(["v1.0.0", "v0.2.0", "v1.0.1-beta"], "", id="final-or-another-pre-release"),
         pytest.param(["api/v1.0.0-rc", "web/v2.0.0-rc"], "", id="another-prefix"),
@@ -176,7 +176,7 @@ def test_a_name_that_is_not_an_rc_tag_of_the_artifact_is_not_one(
 
 
 def test_the_newest_rc_tag_skips_what_is_not_one_and_keeps_what_is() -> None:
-    names = ["vnext", "v1.0.0", "v0.2.0-rc.1", "api/v9.0.0-rc", "v0.3.0-rc", "v0.2.0-rc"]
+    names = ["vnext", "v1.0.0", "v1.2.3-rc.1", "api/v9.0.0-rc", "v0.3.0-rc", "v0.2.0-rc"]
     assert newest_rc_tag(names, artifact="api", tag_prefix="") == "v0.3.0-rc"
     assert newest_rc_tag(names, artifact="api", tag_prefix="api/") == "api/v9.0.0-rc"
 
@@ -615,7 +615,7 @@ def test_a_tag_that_does_not_record_its_candidate_is_a_record_error(
         pytest.param("gora/v0.2.1-rc", "gora", "", NOT_THE_TAG, id="own-name-unprefixed"),
         pytest.param("v0.2.1-rc", "gora", "gora/", NOT_THE_TAG, id="missing-prefix"),
         pytest.param("v0.2.1", "gora", "", NOT_THE_TAG, id="final-tag"),
-        pytest.param("v0.2.0-rc.1", "gora", "", NOT_THE_TAG, id="old-hand-tag"),
+        pytest.param("v1.2.3-rc.1", "gora", "", NOT_THE_TAG, id="a-numbered-pre-release"),
         pytest.param("0.2.1-rc", "gora", "", NOT_THE_TAG, id="no-v"),
         pytest.param("vv0.2.1-rc", "gora", "", NOT_THE_TAG, id="vv"),
     ],

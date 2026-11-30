@@ -870,7 +870,7 @@ def test_each_artifact_reads_the_tags_under_its_own_prefix(gora: Gora, two: Hist
 def test_a_name_under_the_prefix_that_is_no_rc_tag_is_ignored(gora: Gora, two: History) -> None:
     c = two.c
     host = FakeHost(c[4], [annotated("v0.1.0-rc", c[3], "0.1.0-rc")])
-    host.names = ["vnext", "v0.2.0-rc.1", "v1.0.0"]  # what the host matched under ``v``
+    host.names = ["vnext", "v1.2.3-rc.1", "v1.0.0"]  # what the host matched under ``v``
     run = gora(host=host, cwd=two.root)
     assert (run.code, run.err) == (0, "")
     assert "tag v0.1.0-rc" in host.calls
