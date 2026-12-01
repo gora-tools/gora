@@ -4,13 +4,16 @@ section 2, ADR-024 section 1, ADR-026 section 9, ADR-027 sections 1, 4, 6 and 7)
 
 The one implementation the CLI calls and the API will, with the sequencing in one place
 (ADR-008). Registration's write is permanent, since an rc tag never moves (L10). The dry run, a
-call with no writer, computes the whole registration, the version, the tag and its message, and
-writes nothing. With a writer, a registration of outcome ``create`` writes the rc tag on the
-commit, with that message, through the port ``TagWriter`` this module owns (as ``CodeHost`` and
-``Registry`` are their consumers'), and answers ``registered``. Decided, not built: the registry
-tag ``X.Y.Z-rc`` and GORA's verification summary (ADR-018 section 7, ADR-027 section 2), and the
-Slack post (ADR-015). The journal is the caller's: the CLI attaches it before anything is read
-(ADR-017, failure policy rule 1).
+call with no writer and no tagger, computes the whole registration, the version, the tag and
+its message, and writes nothing. With a writer, a registration of outcome ``create`` writes the
+rc tag on the commit, with that message, through the port ``TagWriter`` this module owns (as
+``CodeHost`` and ``Registry`` are their consumers'), then the registry tag ``X.Y.Z-rc``, the
+version with no prefix, on the digest, through the port ``RegistryTagger``
+(``gora.services.registry``), and answers ``registered``. The git tag and the digest are the
+source of truth, and a registry tag is a pointer that GORA writes check-then-act and never
+moves (ADR-024 section 2). Decided, not built: GORA's verification summary (ADR-018 section 7,
+ADR-027 section 2), and the Slack post (ADR-015). The journal is the caller's: the CLI attaches
+it before anything is read (ADR-017, failure policy rule 1).
 
 Built for ``S == R`` as ``gora changes`` is: an artifact whose source is not the project is the
 separate shape (ADR-026 section 9), decided and not built, and is refused by name.
@@ -24,7 +27,8 @@ In order, each step only after the one before:
 3. The artifact's builders are checked: a builder that is a ``publicKey``, or a Sigstore identity
    of ``sigstore: github``, is refused by name as decided and not built (ADR-005, ADR-027
    section 7), before any registry read.
-4. The index at ``digest`` is read through the registry of the declaration's image. Its revision
+4. The registry of the declaration's image, and with a tagger the writer of its registry tag,
+   are made for that image. The index at ``digest`` is read through the registry. Its revision
    annotation is the commit being registered; one that is missing or is not a source commit is
    refused by L9.
 5. L1, L5: the commit is the head or a first-parent commit of it.
@@ -32,7 +36,9 @@ In order, each step only after the one before:
 7. ADR-024 section 1: when the commit is that candidate's own commit, the digest its tag records
    is the one asked about and the answer is that registration, outcome ``present``, with no
    evidence check (ADR-018 section 7: the step is a no-op), or it is another digest, which L10
-   refuses.
+   refuses. With a tagger, the registry tag of that version is made first, as step 14 makes
+   it, and the git tag is not touched: a registration asked again completes a write that
+   stopped between the two tags.
 8. Otherwise ``candidates.candidate`` judges the commit, and its ``RefusedError`` (L8, L10, L11)
    is the answer: so is a commit older than the newest registered candidate (L10), and so is a
    computed version whose tag the host already holds (L10, ADR-024 section 1).
@@ -40,8 +46,9 @@ In order, each step only after the one before:
 10. The rc tag's message is computed, with the policy digest of the two documents as loaded
     (ADR-026 section 15). A dry run's answer is outcome ``create``.
 
-With a writer, and for outcome ``create`` alone (``present`` writes nothing: the same
-registration asked again neither makes a second tag nor fails on the first, ADR-024 section 1):
+With a writer, and for outcome ``create`` alone (``present`` writes no git tag: the same
+registration asked again neither makes a second tag nor fails on the first, ADR-024 section 1;
+it makes only a registry tag that is missing, step 7):
 
 11. The self-check: the message about to be written must record, read back as every later
     registration and ``gora changes`` read it (``tags.recorded``), the computed version and the
@@ -52,14 +59,22 @@ registration asked again neither makes a second tag nor fails on the first, ADR-
     registration that finds the tag of its computed version already created fails and changes
     nothing (ADR-024 section 1). The writer records its own events.
 13. The event ``registration``, recorded once the tag holds this commit and this message:
-    artifact, version, tag, commit, digest, build level and outcome. The answer is outcome
-    ``registered``, whether this call made the tag or found it made identically (the writer's
-    ``github.create_tag`` event says which).
+    artifact, version, tag, commit, digest, build level and outcome. The git tag is the record,
+    so the event comes before the registry tag.
+14. The registry tag: ``RegistryTagger.tag`` with the digest and the version. It writes the tag
+    absent, finds it on the digest, or refuses a tag on another digest; the tagger records its
+    own event. Every failure of this step, a moved tag or a failed write, is
+    ``RegistryTagError``, which says that the rc tag is made and the registry tag is not, and
+    why; for every failure but a moved tag, that the registration asked again completes it. A
+    moved tag is for a person, and GORA never moves it. The git tag stays. The answer is
+    outcome ``registered``, whether this call made the rc tag or found it made identically (the
+    writer's ``github.create_tag`` event says which).
 
-The registry is a factory from an image to a ``Registry``, the verifier a ``BundleVerifier`` and
-the writer a ``TagWriter``, so the CLI passes the adapters and a test its fakes. A caller's
-error, a value outside its grammar, is a ``ValueError``; the CLI checks every value before it
-calls.
+The registry is a factory from an image to a ``Registry``, the tagger a factory from an image to
+a ``RegistryTagger``, the verifier a ``BundleVerifier`` and the writer a ``TagWriter``, so the
+CLI passes the adapters and a test its fakes. A caller's error, a value outside its grammar, or
+a writer given without a tagger or a tagger without a writer, is a ``ValueError``; the CLI
+checks every value before it calls.
 """
 
 import os
@@ -68,6 +83,7 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from gora.adapters.ghcr import RegistryError
 from gora.adapters.git import GitRepository
 from gora.adapters.github import TagExistsError
 from gora.audit.logger import AuditLogger
@@ -108,7 +124,7 @@ from gora.services.candidacy import (
 from gora.services.changes import BRANCH, LAYOUT, RegisteredCandidate
 from gora.services.code_host import CodeHost
 from gora.services.evidence import BundleVerifier, verify_candidate
-from gora.services.registry import Registry
+from gora.services.registry import Registry, RegistryTagger, RegistryTagMovedError
 
 NOT_DECLARED = "the artifact is not declared in the release files at the head"
 KEY_BUILDER = (
@@ -135,6 +151,11 @@ NOT_SELF_RECORDED = (
     "the message the rc tag would be written with does not record the version and the digest "
     "of its candidate, and nothing is written"
 )
+WRITER_AND_TAGGER = (
+    "a registration that writes makes both tags: a writer and a tagger are given, or neither"
+)
+ASKED_AGAIN = "the registration asked again completes it"
+FOR_A_PERSON = "a person decides it, and GORA never moves it"
 
 CREATE: Literal["create"] = "create"
 PRESENT: Literal["present"] = "present"
@@ -146,6 +167,11 @@ class RegistrationError(Exception):
     is decided and not built, a newest rc tag that cannot be used, an image no adapter reads, or
     a message that would not record its candidate. The reason names the condition and holds no
     value of the caller's."""
+
+
+class RegistryTagError(RegistrationError):
+    """The rc tag is made and the registry tag is not (step 14): the reason says why and, for
+    every failure but a moved tag, that the registration asked again completes it."""
 
 
 class TagWriter(Protocol):
@@ -221,17 +247,22 @@ def register(
     verifier: BundleVerifier,
     writer: TagWriter | None = None,
     audit: AuditLogger | None = None,
+    tagger: Callable[[str], RegistryTagger] | None = None,
 ) -> Registration:
     """The registration of the build of ``artifact`` at ``digest``, for the project ``project``,
     which is also its source: ``host`` is its code host, ``root`` its full local clone and
     ``git`` the absolute name of the git to run. ``head`` is the head of ``main`` to judge at,
     a full object name the caller has, or None for the host's.
 
-    With no ``writer`` it is the dry run, and nothing is written. With one, a registration of
-    outcome ``create`` is written through it and recorded through ``audit``, which a writer
-    needs (``ValueError`` otherwise, before anything is read)."""
+    With no ``writer`` and no ``tagger`` it is the dry run, and nothing is written. With both,
+    a registration of outcome ``create`` is written through the writer, recorded through
+    ``audit``, which a writer needs, and given its registry tag through the tagger; one of
+    outcome ``present`` is given its registry tag alone. A writer without ``audit``, and one of
+    the two without the other, is a ``ValueError`` before anything is read."""
     if writer is not None and audit is None:
         raise ValueError("a registration that writes records its event: audit is required")
+    if (writer is None) != (tagger is None):
+        raise ValueError(WRITER_AND_TAGGER)
     for grammar, what, value in ((NAME, "artifact", artifact), (DIGEST, "digest", digest)):
         if not grammar.is_valid(value):
             raise ValueError(f"{what} {grammar.rule}")
@@ -260,6 +291,7 @@ def register(
 
     try:
         source = registry(spec.image)
+        target = None if tagger is None else tagger(spec.image)
     except ValueError as error:  # the declaration's image is on a registry GORA does not read
         raise RegistrationError(f"{artifact}: {error}") from None
     commit = _commit(source, digest)
@@ -277,6 +309,9 @@ def register(
     if newest is not None and newest.commit == commit:
         if newest.digest != digest:
             raise RefusedError("L10", L10_OTHER_DIGEST)
+        if target is not None:  # a write that stopped between the two tags is completed
+            version = str(newest.version)
+            _registry_tag(target, digest=digest, artifact=artifact, tag=newest.tag, version=version)
         return Registration(
             project=project,
             artifact=artifact,
@@ -330,8 +365,12 @@ def register(
     )
     if writer is None:
         return planned
-    assert audit is not None  # checked first
-    return _write(planned, prefix=prefix, writer=writer, audit=audit)
+    assert audit is not None and target is not None  # checked first
+    written = _write(planned, prefix=prefix, writer=writer, audit=audit)
+    _registry_tag(
+        target, digest=digest, artifact=artifact, tag=written.tag, version=written.version
+    )
+    return written
 
 
 def _write(
@@ -364,6 +403,20 @@ def _write(
         outcome=written.outcome,
     )
     return written
+
+
+def _registry_tag(
+    tagger: RegistryTagger, *, digest: str, artifact: str, tag: str, version: str
+) -> None:
+    """Step 14: the registry tag ``version`` on ``digest``. Every failure is
+    ``RegistryTagError``: the rc tag ``tag`` is made, and the registry tag is not."""
+    made = f"{artifact}: the rc tag {tag} is made, and the registry tag {version} is not"
+    try:
+        tagger.tag(digest, version)
+    except RegistryTagMovedError as error:
+        raise RegistryTagError(f"{made}: {error}; {FOR_A_PERSON}") from None
+    except RegistryError as error:
+        raise RegistryTagError(f"{made}: {error}; {ASKED_AGAIN}") from None
 
 
 def _registered(newest: Newest) -> RegisteredCandidate:

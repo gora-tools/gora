@@ -3,7 +3,9 @@
 
 ``.github/workflows/candidate.yml`` mints GORA's App token, narrowed to read, in the job
 ``changes`` of the environment ``gora``, and hands it to ``gora changes`` as
-``GORA_GITHUB_TOKEN``; its job ``register`` mints one of its own for ``gora register``. The core
+``GORA_GITHUB_TOKEN``; its job ``register`` mints one of its own for ``gora register``, and
+hands that command the token of Actions as ``GORA_REGISTRY_TOKEN``, for the registry tag
+(ADR-022 section 14): the one place, and the one spelling, the file names that token. The core
 passes any installation token, so what the token is, is decided where it is made: this file.
 Read from the file itself, offline (TESTING rule 6): each check is a function of the workflow's
 text, and each statement is shown red here on a defect of its class (ADR-0016 rule 1), made as a
@@ -12,18 +14,20 @@ change of the real file's text, before it is trusted on the real file.
 The file has four jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
 ``build``, a call of ``build.yml`` that holds the registry and the OIDC token for it and no GORA
 identity (no environment, no secret passed or inherited); what ``build.yml`` holds is
-``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, builds and signs nothing and
-writes the rc tag through its own token, and the invariants of its own, the one ``write`` of
-that token included, are ``tests/unit/test_candidate_register.py``'s: this
-file holds the set of jobs, the environments, the places the token is set, the limits and what
-no job that reads holds. The defects of this file change the text of the file before the job
-``register``, where each anchor appears once, and keep the rest.
+``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, builds and signs nothing,
+writes the rc tag through its own token and the registry tag through the run's own, and the
+invariants of its own, its two ``write``s included, are ``tests/unit/test_candidate_register.py``'s:
+this file holds the set of jobs, the environments, the places the tokens are set, the limits and
+what no job that reads holds, ``register``'s ``packages: write`` the one exemption. The defects
+of this file change the text of the file before the job ``register``, where each anchor appears
+once, and keep the rest, but for the places of the token of Actions, which change the job.
 
 What the test holds is the token's source in this file. The core still passes any installation
 token, and a first live run on ``main`` is the only proof that the job runs. Comments of the
 workflow are free: only the parsed file is read, its keys, its values and its scripts.
 """
 
+import copy
 import re
 import subprocess
 from collections.abc import Callable, Iterator
@@ -66,9 +70,12 @@ OTHER_REFS = [
 # A setting of the token: a key of that name, or a script that assigns it.
 ASSIGNS = re.compile(rf"{SETTING}\s*=")
 # The token of Actions, in any spelling a workflow has: `github.token`, `secrets.GITHUB_TOKEN`
-# and a GITHUB_TOKEN that is not GORA's variable.
+# and a GITHUB_TOKEN that is not GORA's variable. It is named once, in one spelling: the value of
+# GORA_REGISTRY_TOKEN in the step of `register` that runs `gora register`.
 ACTIONS_TOKEN = re.compile(r"github\s*\.\s*token|github\s*\[\s*['\"]token['\"]\s*\]", re.I)
 ANY_GITHUB_TOKEN = re.compile(r"(?<!GORA_)GITHUB_TOKEN")
+REGISTRY_SETTING = "GORA_REGISTRY_TOKEN"
+ACTIONS_SOURCE = "${{ github.token }}"
 EXPRESSION = re.compile(r"\$\{\{")
 TRACE = re.compile(r"(?m)^\s*set\s+(?:-\w*\s+)*[-+]\w*x|xtrace")
 ECHOES_TOKEN = re.compile(r"(?mi)^\s*(?:echo|printf)\b.*token")
@@ -76,11 +83,13 @@ DUMPS_ENV = re.compile(r"(?m)^\s*(?:env|printenv|export\s+-p)\s*$")
 BUILDS = re.compile(r"docker|crane|cosign|syft|packages", re.I)
 # What neither `guard` nor `changes` holds: they neither build, sign nor write; the job `build`
 # calls the workflow that does, and holds the registry and the OIDC token for it. `register`
-# holds one `write`, its token's, which tests/unit/test_candidate_register.py holds to that one.
+# holds two `write`s, its token's `permission-contents: write` and its own `packages: write`,
+# which tests/unit/test_candidate_register.py holds to those two.
 WRITES = re.compile(r"id-token|\bwrite\b")
-# The jobs that run steps, and read.
+# The jobs that run steps, and build nothing: `register` writes two tags, and builds nothing.
 READING_JOBS = ("guard", "changes", "register")
-# The jobs `jobs` reads for a write: `register` writes the rc tag, through its token alone.
+# The jobs `jobs` reads for a write: `register` writes the rc tag through its token and the
+# registry tag through the run's own token, and is read by test_candidate_register.py.
 NEVER_WRITING_JOBS = tuple(name for name in READING_JOBS if name != "register")
 CALLER_PERMISSIONS = {"contents": "read", "packages": "write", "id-token": "write"}
 CALLED = "./.github/workflows/build.yml"
@@ -347,11 +356,29 @@ def _token_step_id(document: Document) -> str:
     return str(found[0].get("id")) if len(found) == 1 else "(no token step)"
 
 
+def _named(node: Any, path: str = "") -> Iterator[tuple[str, str]]:
+    """Every key and every value of the parsed file that is text, with where it is: a value
+    at the path of its key, and a key at its own path."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            here = f"{path}/{key}"
+            if isinstance(key, str):
+                yield here, key
+            yield from _named(value, here)
+    elif isinstance(node, list):
+        for number, item in enumerate(node):
+            yield from _named(item, f"{path}/{number}")
+    elif isinstance(node, str):
+        yield path, node
+
+
 def boundary_problems(document: Document) -> list[str]:
     """The token is set once in the env of the step that runs `gora changes`, from the output
     of the step that makes it, and once in the env of the step of `register` that runs
-    `gora register` (which `tests/unit/test_candidate_register.py` holds); the token of Actions
-    appears nowhere in the parsed file."""
+    `gora register` (which `tests/unit/test_candidate_register.py` holds). The token of Actions
+    is named in exactly one place of the parsed file, in exactly one spelling: the value
+    `${{ github.token }}` of GORA_REGISTRY_TOKEN in the env of the step of `register` that runs
+    `gora register`, for the registry tag (ADR-022 section 14)."""
     bad = []
     steps = _steps(document, "changes")
     asking = _the_one(steps, _runs("gora changes"))
@@ -369,9 +396,26 @@ def boundary_problems(document: Document) -> list[str]:
         source = "${{ steps." + _token_step_id(document) + ".outputs.token }}"
         if value != source:
             bad.append(f"value: {SETTING} is {value!r}, not {source}")
-    for text in _strings(document):
-        if ACTIONS_TOKEN.search(text) or ANY_GITHUB_TOKEN.search(text):
-            bad.append(f"forbidden: the token of Actions is named in {text!r}")
+    allowed = (
+        None
+        if registering is None
+        else (f"/jobs/register/steps/{registering}/env/{REGISTRY_SETTING}", ACTIONS_SOURCE)
+    )
+    named = [
+        (where, text)
+        for where, text in _named(document)
+        if ACTIONS_TOKEN.search(text) or ANY_GITHUB_TOKEN.search(text)
+    ]
+    bad += [
+        f"forbidden: the token of Actions is named in {text!r} at {where}"
+        for where, text in named
+        if (where, text) != allowed
+    ]
+    if allowed not in named:
+        bad.append(
+            f"forbidden: the token of Actions is not {REGISTRY_SETTING} in the step that runs "
+            "gora register"
+        )
     return bad
 
 
@@ -464,13 +508,30 @@ def script_problems(document: Document) -> list[str]:
     return bad
 
 
+def _without_the_registry_permission(job: dict[str, Any]) -> dict[str, Any]:
+    """The job with its `permissions: packages: write` taken out, when that is its value: the
+    one place `packages` may appear in `register`, for the registry tag."""
+    copied = copy.deepcopy(job)
+    permissions = copied.get("permissions")
+    if isinstance(permissions, dict) and permissions.get("packages") == "write":
+        del permissions["packages"]
+    return copied
+
+
 def builds_problems(document: Document) -> list[str]:
     """Nothing in `guard`, `changes` or `register` builds, signs or pushes: they ask, and the
-    job `build` calls the workflow that builds."""
+    job `build` calls the workflow that builds. The one exemption is the job `register`'s
+    `permissions: packages: write`, for the registry tag the command writes (which
+    `tests/unit/test_candidate_register.py` exempts the same way); `packages` anywhere else in
+    `register` is found."""
     return [
         f"builds: {text!r}"
         for name in READING_JOBS
-        for text in _strings(_job(document, name))
+        for text in _strings(
+            _without_the_registry_permission(_job(document, name))
+            if name == "register"
+            else _job(document, name)
+        )
         if BUILDS.search(text)
     ]
 
@@ -615,6 +676,29 @@ def _a_step_between(text: str) -> str:
     )(text)
 
 
+def _in_register(old: str, new: str) -> Callable[[str], str]:
+    """A change of the text of the job `register` alone, where the anchor is there once: the
+    places of the token of Actions are in that job."""
+
+    def defect(text: str) -> str:
+        before, opens, job = text.partition(REGISTER_JOB)
+        assert opens, "the workflow has no job register"
+        assert job.count(old) == 1, f"{old!r} is not in the job register exactly once"
+        return before + opens + job.replace(old, new)
+
+    return defect
+
+
+REGISTRY_LINE = f"          {REGISTRY_SETTING}: {ACTIONS_SOURCE}\n"
+REGISTER_SYNC = "        run: make sync-run\n"
+
+
+def _actions_token_in_the_register_job_env(text: str) -> str:
+    limit = "    timeout-minutes: 10\n"
+    job_env = f"{limit}    env:\n      {REGISTRY_SETTING}: {ACTIONS_SOURCE}\n"
+    return _in_register(limit, job_env)(_in_register(REGISTRY_LINE, "")(text))
+
+
 def _a_checkout_in_the_guard(text: str) -> str:
     step = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
     return _replace("    steps:\n      - name: Refuse", f"    steps:\n{step}      - name: Refuse")(
@@ -641,6 +725,27 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["value"],
     ),
     ("token-in-the-job-env", _move_the_token_to_the_job, ["place"]),
+    # the token of Actions: one place, one spelling
+    (
+        "actions-token-in-the-register-job-env",
+        _actions_token_in_the_register_job_env,
+        ["forbidden"],
+    ),
+    (
+        "actions-token-in-another-step-of-register",
+        _in_register(REGISTER_SYNC, f"{REGISTER_SYNC}        env:\n  {REGISTRY_LINE}"),
+        ["forbidden"],
+    ),
+    (
+        "actions-token-in-changes",
+        _replace(TOKEN_LINE, f"{TOKEN_LINE}{REGISTRY_LINE}"),
+        ["forbidden"],
+    ),
+    (
+        "secrets-github-token-as-the-registry-token",
+        _in_register(REGISTRY_LINE, REGISTRY_LINE.replace("github.token", "secrets.GITHUB_TOKEN")),
+        ["forbidden"],
+    ),
     (
         "token-set-twice",
         _replace("    outputs:\n", JOB_ENV),
@@ -906,6 +1011,12 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         (f"a-step-that-runs-{word}", _step_in_changes(word), ["builds"])
         for word in ("docker", "crane", "cosign", "syft")
     ],
+    # `packages` in `register` but its job's `packages: write`
+    (
+        "packages-elsewhere-in-register",
+        _append("\n      - name: Run it\n        run: echo packages\n"),
+        ["builds"],
+    ),
 ]
 
 

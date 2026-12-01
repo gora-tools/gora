@@ -50,6 +50,10 @@ rate limit, the shapes of its tokens and, for a status, the words its error adds
   the first ``/``, ``?`` or ``#``, so any other first character could change it) and is of at
   most ``MAX_PATH`` characters: one that breaks either rule is a caller's ``ValueError`` before
   any request, whose message names the rule and never the path;
+- a body that is a JSON object (``json``), bytes of a type the caller names (``content`` and
+  ``content_type``: the registry adapter's write of a manifest), or none; both, or a type with
+  no bytes, is a caller's ``ValueError`` before any request, and a request with bytes holds
+  every bound below as any other does;
 - httpx2's timeout, 10 s unless given, for the connection and for each read, and a deadline for
   the whole request, body included: ``DEADLINE``. It is checked between HTTP framing events,
   when the headers arrive and as each chunk of the body does. Within one event (the headers,
@@ -318,6 +322,8 @@ class BoundedRequest:
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        content: bytes | None = None,
+        content_type: str | None = None,
         params: dict[str, str] | None = None,
         redirect: str | None = None,
         retry: bool = False,
@@ -325,6 +331,13 @@ class BoundedRequest:
         """One request, one answer, unless ``retry``. Every status of 400 or more, and every
         3xx, is the host's error naming ``method path``; no status is an answer but one below
         400.
+
+        The body is ``json``, a JSON object, or ``content``, bytes sent as they are with the
+        ``Content-Type`` ``content_type`` (a registry's manifest is bytes of its own type), or
+        none. ``json`` and ``content`` together, and ``content_type`` without ``content``, are a
+        caller's ``ValueError`` before any request. A request with ``content`` holds every
+        bound a request holds: the deadline, the cap on the answer's body, no redirect
+        followed, the rules of a message.
 
         ``retry`` is False unless an operation's contract states one (ADR-006), and then one
         request is sent, as for every caller before it. With ``retry=True`` the request is sent
@@ -355,6 +368,10 @@ class BoundedRequest:
             raise ValueError(f"a request path is over the cap of {MAX_PATH} characters")
         if retry and method != "GET":
             raise ValueError("only a GET is retried: a write is never sent again by egress")
+        if json is not None and content is not None:
+            raise ValueError("a request body is json or content, never both")
+        if content_type is not None and content is None:
+            raise ValueError("a content type is given only with content")
         authority = None if redirect is None else _authority(redirect)
         operation = f"{method} {path}"
         started = _now()
@@ -367,6 +384,8 @@ class BoundedRequest:
                     operation,
                     path,
                     json=json,
+                    content=content,
+                    content_type=content_type,
                     params=params,
                     authority=authority,
                     started=started,
@@ -395,6 +414,8 @@ class BoundedRequest:
         path: str,
         *,
         json: dict[str, Any] | None,
+        content: bytes | None,
+        content_type: str | None,
         params: dict[str, str] | None,
         authority: str | None,
         started: float,
@@ -404,13 +425,17 @@ class BoundedRequest:
         transient fault is ``_TransientError`` when ``retry`` and the host's error otherwise."""
         answer: Answer | None = None
         location: httpx2.URL | None = None
+        headers = {"Accept-Encoding": "identity"}
+        if content_type is not None:
+            headers["Content-Type"] = content_type
         try:
             with self._client.stream(
                 method,
                 f"{self._host.api}{path}",
                 json=json,
+                content=content,
                 params=params,
-                headers={"Accept-Encoding": "identity"},
+                headers=headers,
                 follow_redirects=False,
             ) as response:
                 if authority is not None and 300 <= response.status_code < 400:

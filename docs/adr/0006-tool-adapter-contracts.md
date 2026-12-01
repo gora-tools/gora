@@ -33,6 +33,7 @@ restored (correction)
 **Amended:** 2026-11-29 — `gora register --dry-run` calls the Sigstore adapter through `BundleVerifier`
 **Amended:** 2026-11-30 — registration calls the GitHub writer's `create_tag`, through the port `TagWriter`
 **Amended:** 2026-11-30 — a registry read is retried on a transient failure, within the deadline
+**Amended:** 2026-11-30 — the registry adapter writes the registry tag, check-then-act (L22, ADR-022)
 
 ---
 
@@ -459,7 +460,12 @@ first of them.
   made) and shows that under each variable no token reaches it and no proxy is asked for, for
   the reader, the writer and Slack, and that no adapter takes a URL or a client;
   `tests/unit/test_egress.py` holds the context, its CA count against the certificates in
-  `certifi.where()`, and the arguments of the transport as a literal.
+  `certifi.where()`, and the arguments of the transport as a literal. A request's body is a JSON
+  object (`json`), bytes of a type the caller names (`content` and `content_type`: the registry
+  tag's manifest, which is bytes of its own type), or none: `json` and `content` together, and a
+  `content_type` with no `content`, are a caller's `ValueError` before any request, and a request
+  with `content` holds every bound a request holds, the deadline, the cap on the answer's body,
+  no redirect followed and the rules of a message (`tests/unit/test_egress.py`).
 
   *Amended 2026-11-15 (the bounds note above):* the bounded request every adapter sends through
   is in the same module, `egress`, as the client it sends over: a request goes out over no
@@ -732,13 +738,16 @@ certificate's fields as the domain's `Certificate`. The evidence rules stay in t
 #### Registry Adapter
 
 Reads a digest of an image and the Sigstore bundles attached to it, on GHCR, for the evidence
-check of registration (ADR-018 sections 2 to 4). Built: the two reads below. Decided, not built
-(release-model section 13): the writes of ADR-018 section 7 and ADR-027 section 2 (a registry tag
-on a digest, GORA's verification summaries attached to it), a registry other than GHCR, and a
-credential.
+check of registration (ADR-018 sections 2 to 4), and writes the registry tag of a candidate on
+its digest (ADR-018 section 7, ADR-024 section 2). Built: the two reads below, through the port
+`Registry`, and the write `tag`, through the port `RegistryTagger` (`gora.services.registry`,
+`GhcrTagger`). Decided, not built (release-model section 13): GORA's verification summaries
+attached to a digest (ADR-027 section 2), a registry other than GHCR, and a credential for a
+private package.
 
 Operations: `manifest(digest)`, the bytes of the image index or image manifest at that digest,
-and `bundles(digest)`, the bytes of each Sigstore bundle attached to it.
+`bundles(digest)`, the bytes of each Sigstore bundle attached to it, and `tag(digest, tag)`, the
+registry tag on the digest.
 
 - **GHCR only, public packages only.** One entry of one mapping chooses the adapter by the
   image's registry, as `gora.adapters.code_hosts` does by the repository's host: `ghcr.io`, and
@@ -779,11 +788,44 @@ and `bundles(digest)`, the bytes of each Sigstore bundle attached to it.
   measured (3, for a platform manifest: a signature, a provenance and an SBOM); more is an
   error.
 - **Contract.** Input: a digest (`DIGEST`). Output: bytes, each checked against its digest.
-  Side effects: none; the adapter writes nothing.
+  Side effects: none; the reads write nothing.
   Retry: at most three attempts of a request, after a timeout, a read error, a protocol error
   or a `502`, `503` or `504`, and within the one deadline of 60 s. Authorization: an anonymous token for one repository, sent to `ghcr.io` only.
+- **The write: `tag(digest, tag)`.** The registry tag `X.Y.Z-rc` of registration, after the rc
+  tag. The git tag and the digest are the source of truth, and a registry tag is a pointer; GHCR
+  protects no tag, so the write is check-then-act and never a move. It reads the tag first
+  (`GET /v2/<repository>/manifests/<tag>`, every manifest type accepted, retried as a read):
+  `404` is absent; a body that hashes to the digest is `present`, and nothing is written; a body
+  that hashes to anything else is refused (`RegistryTagMovedError`, whose message names the tag
+  and the rule and no digest of the host's), and nothing is written. Absent, it reads the
+  index's own bytes by digest, checked as a read checks them (they hash to it, and are an OCI
+  image index in their `Content-Type` and their `mediaType`), and sends them by
+  `PUT /v2/<repository>/manifests/<tag>` with the `Content-Type` of an OCI image index; the
+  answer must be `201` with a `Docker-Content-Digest` that is the digest. The storage host is
+  never written.
+  Every call that passes the caller's checks records one event `ghcr.tag`, with the repository,
+  the tag, the digest and the outcome: `created`, `present`, `refused` with `found`, the digest
+  GORA computed of the body it read (a registry tag moved or made outside GORA is a security
+  event, and the record keeps where it points), or `failed` with `operation` and `status`, the
+  HTTP status or the transport error's class name, never the host's text. No event holds a
+  token, a header or a body.
+  Contract: input, a digest (`DIGEST`) and an OCI tag; output, `created` or `present`; side
+  effects, at most one `PUT` of bytes the registry already holds under the digest, and the
+  event; retry, none for the `PUT` (`egress` refuses `retry` for it), the reads as above.
+  Authorization: the pipeline token of the release repository (L22, ADR-022 section 14), which
+  must be an installation token (`ghs_`, refused otherwise before any request by the GitHub
+  core's own rule, `check_token`), exchanged once at `https://ghcr.io/token` for
+  `repository:<path>:pull,push` with HTTP Basic authentication (a constant user name, `gora`,
+  and the token as the password: the Docker registry token protocol GHCR serves); the token GHCR
+  answers is checked as a read's is and is the `Bearer` credential of the requests after it.
+  The token endpoint's `401` and `403` carry no words of the reads'. Not measured: that GHCR
+  answers that exchange for a workflow's `GITHUB_TOKEN`; the first live run of the job
+  `register` is the proof. Its setting is `GORA_REGISTRY_TOKEN`, read by
+  `gora.adapters.registries.registry_tagger` alone, checked when the factory is called.
 
-*Enforcement class:* `test` — `tests/unit/test_registry.py`, on answers recorded from GHCR.
+*Enforcement class:* `test` — `tests/unit/test_registry.py`, on answers recorded from GHCR for
+the reads, and on answers of the shape the OCI distribution specification and the Docker token
+protocol give for the write, which cannot be recorded without a write.
 
 ### Adapter registration
 

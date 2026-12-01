@@ -8,19 +8,23 @@ appears in the journal or in the events the journal missed and kept in ``unrecor
 a command prints when the journal fails): it stops a secret that arrives under an innocent
 name.
 
-Both run the real adapters against fake GitHub and Slack transports, so the events they
-inspect are the ones production writes. The event ``registration`` is sampled by a real run of
-``gora register``: its journal, its actor, its writer factory and the service's self-check, write
-and event are the real ones, and the tag goes through the real GitHub writer on the same fake
-transport. Only the plan, which reads a git clone, is stood in by a registration of outcome
-``create``: a module that runs git is one the image's test stage must run
-(``tests/unit/test_build_pins.py``), and the plan's reads are
+Both run the real adapters against fake GitHub, Slack and GHCR transports, so the events they
+inspect are the ones production writes; the GHCR tagger's ``ghcr.tag`` is sampled for
+``created``, ``refused`` and ``failed``, with the GitHub adapter's sentinel as its token. The
+event ``registration`` is sampled by a real run of ``gora register``: its journal, its actor, its
+writer factory, its tagger factory, which reads ``GORA_REGISTRY_TOKEN``, and the service's
+self-check, write and event are the real ones, and the tag goes through the real GitHub writer
+on the same fake transport. Only the plan, which reads a git clone, is stood in by a
+registration of outcome ``create``, with no registry tag: a module that runs git is one the
+image's test stage must run (``tests/unit/test_build_pins.py``), and the plan's reads are
 ``tests/integration/test_register.py``'s. Each guard is shown to fail in the calibration tests
 at the end, and the event types are taken from the source, so a new one cannot be left
 unsampled.
 """
 
 import ast
+import base64
+import contextlib
 import os
 import re
 from collections.abc import Callable, Iterator
@@ -31,16 +35,20 @@ from typer.testing import CliRunner
 
 import gora
 import gora.transport.cli.commands as commands
+from gora.adapters.ghcr import GhcrTagger, RegistryError
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, attach, resolve_journal
 from gora.config.settings import Settings
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.notification import Notification, Span
 from gora.services import registration
+from gora.services.registry import RegistryTagMovedError
 from gora.transport.cli.commands import app
 from tests.audit_fakes import Remote, fail_writes, journal_events
 from tests.integration.test_changes import DIGEST, PROJECT
 from tests.registration_fakes import FakeHost
+from tests.unit.test_registry import INDEX, INDEX_BYTES, PUSH_SERVED, VERSION, Ghcr
+from tests.unit.test_registry import PATH as REGISTRY_PATH
 
 SECRET_NAME = re.compile(r"token|secret|password|key", re.IGNORECASE)
 
@@ -158,6 +166,7 @@ def register(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], st
         monkeypatch.setattr(commands, "code_host", lambda *_, **__: FakeHost(COMMIT))
         monkeypatch.setattr(registration, "register", plan)
         monkeypatch.setenv("GORA_GITHUB_TOKEN", GITHUB_SENTINEL)
+        monkeypatch.setenv("GORA_REGISTRY_TOKEN", GITHUB_SENTINEL)  # an installation token too
         monkeypatch.setenv("GORA_AUDIT_LOG", str(tmp_path / "command" / "audit.jsonl"))
         monkeypatch.chdir(tmp_path)
         result = CliRunner().invoke(app, ["-p", PROJECT, "register", "api", "--digest", DIGEST])
@@ -167,18 +176,36 @@ def register(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], st
     return run
 
 
+def tag_the_registry(registries: list[Ghcr]) -> None:
+    """The GHCR tagger's three outcomes that a run can leave in the journal besides
+    ``present``: ``created``, ``refused`` and ``failed``, each on a fake GHCR of its own, which
+    is appended to ``registries``. The registry token is the GitHub adapter's sentinel."""
+    created, moved, failing = Ghcr(), Ghcr({VERSION: INDEX_BYTES + b"\n"}), Ghcr()
+    failing.put_status = 503
+    for ghcr in (created, moved, failing):
+        registries.append(ghcr)
+        tagger = GhcrTagger(REGISTRY_PATH, GITHUB_SENTINEL, transport=ghcr.transport())
+        with contextlib.suppress(RegistryError, RegistryTagMovedError):
+            tagger.tag(INDEX, VERSION)
+
+
 def run_every_audited_operation(
-    remote: Remote, slack_token: str, register: Callable[[], str]
+    remote: Remote,
+    slack_token: str,
+    register: Callable[[], str],
+    registries: list[Ghcr] | None = None,
 ) -> str:
     """The GitHub adapter's create_branch, commit_file, create_pull_request and create_tag (a
-    tag object and its event), Slack's post, and ``gora register`` (a tag object, its event and
-    the registration). Returns what the command printed."""
+    tag object and its event), Slack's post, the GHCR tagger's ``ghcr.tag`` (created, refused
+    and failed), and ``gora register`` (a tag object, its event and the registration). Returns
+    what the command printed."""
     github = remote.github("o/r", GITHUB_SENTINEL)
     github.create_branch("gora/promote-dev", "basesha")
     github.commit_file("state/dev/gora.yaml", "version: 1\n", "gora/promote-dev", "promote")
     github.create_pull_request("gora/promote-dev", "main", "Promote", "body")
     github.create_tag("v1.0.0-rc", "1f" * 20, "gora 1.0.0-rc\n")
     remote.slack(slack_token).post_message("C1", NOTIFICATION)
+    tag_the_registry([] if registries is None else registries)
     return register()
 
 
@@ -204,8 +231,15 @@ def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
         "github.create_tag_object",
         "github.create_tag",
         "slack.post_message",
+        "ghcr.tag",
         "registration",
     } <= event_types_in_source()
+    outcomes = [
+        e["details"]["outcome"]  # type: ignore[index]
+        for e in events
+        if e["action"] == "ghcr.tag"
+    ]
+    assert outcomes == ["created", "refused", "failed"]
 
     bad = {str(e["action"]): secret_field_names(e) for e in events if secret_field_names(e)}
     assert bad == {}, f"field names that look like secrets: {bad}"
@@ -219,19 +253,28 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     monkeypatch: pytest.MonkeyPatch,
     register: Callable[[], str],
 ) -> None:
-    every = {**sentinels, "the GitHub adapter's token": GITHUB_SENTINEL}
+    basic = base64.b64encode(f"gora:{GITHUB_SENTINEL}".encode()).decode()
+    every = {
+        **sentinels,
+        "the GitHub adapter's token": GITHUB_SENTINEL,
+        "the registry token's Basic credential": basic,
+        "the token GHCR answers": PUSH_SERVED,
+    }
     slack_token = Settings().slack_bot_token.get_secret_value()
+    registries: list[Ghcr] = []
 
-    printed = run_every_audited_operation(remote, slack_token, register)
+    printed = run_every_audited_operation(remote, slack_token, register, registries)
 
     # The sentinels are really in play: the requests the transport received carry them, as the
     # adapters built them, so a leak was possible.
     sent = remote.authorization_headers()
     assert f"Bearer {GITHUB_SENTINEL}" in sent
     assert f"Bearer {sentinels['GORA_SLACK_BOT_TOKEN']}" in sent
+    to_ghcr = {r.headers.get("authorization", "") for g in registries for r in g.requests}
+    assert {f"Basic {basic}", f"Bearer {PUSH_SERVED}"} <= to_ghcr
     assert journal.journal.path is not None  # a file, not the stream
     events = journal_events(journal.journal.path)
-    assert len(events) == 9  # six of the adapters, three of the command
+    assert len(events) == 12  # six of the adapters, three of the tagger, three of the command
     assert [e["action"] for e in events][-1] == "registration"
     assert leaks(every, journal.journal.path.read_bytes(), printed.encode()) == []
     assert journal.journal.unrecorded == []
@@ -245,7 +288,7 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
         missed = list(failing.journal.unrecorded)
     finally:
         failing.detach()
-    assert len(missed) == 9
+    assert len(missed) == 12
     assert "3 events were not recorded" in printed  # calibration: the command printed them
     assert leaks(every, "\n".join(missed).encode(), printed.encode()) == []
 

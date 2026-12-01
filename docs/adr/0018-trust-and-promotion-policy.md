@@ -15,6 +15,7 @@
 **Amended:** 2026-11-26 — the statement is in-toto v1 or v0.1 (ADR-027)
 **Amended:** 2026-11-27 — the SBOM floor names no version of a tool (ADR-011)
 **Amended:** 2026-11-27 — GHCR keeps the bundles behind the referrers fallback tag (ADR-006)
+**Amended:** 2026-11-30 — section 7: a registry tag is a pointer, written check-then-act, never moved
 
 ---
 
@@ -307,7 +308,11 @@ forbids. The mechanics are therefore fixed as follows:
   - emits the VSA and the notification for the final release.
 - **Tags never move.** Before tagging, GORA reads the tag: if it already points at the same
   digest the step is a no-op; if it points at another digest, GORA refuses. The check is GORA's and does
-  not rely on a registry immutability rule, which not every registry offers.
+  not rely on a registry immutability rule, which not every registry offers. The git tag and the
+  digest are the source of truth, and a registry tag is a pointer: GHCR does not protect a tag,
+  unlike a git tag under a ruleset, so GORA writes every registry tag check-then-act and never
+  moves one. The registry tag `X.Y.Z-rc` of registration (section 1) is written so, after the
+  rc tag, with the pipeline token of the release repository (L22, ADR-022 section 14).
 - **Signatures and attestations carry over** because they are bound to the digest, not to a
   tag: the final release is verified with the same evidence as the candidate.
 - **Who runs it.** First the operator, with the CLI, right after the merge (ADR-011 automation

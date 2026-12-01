@@ -38,6 +38,7 @@ ADR-021, ADR-022)
 **Amended:** 2026-11-27 — the first live build, and the release package is public (ADR-018)
 **Amended:** 2026-11-27 — GORA reads the bundles from the fallback tag (ADR-006)
 **Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
+**Amended:** 2026-11-30 — the build pushes by digest, and registration adds the registry tag
 
 ---
 
@@ -957,10 +958,12 @@ the answer of `changes` names `gora`, the order ADR-022 section 4 gives: ask, th
   (ADR-027 section 7, ADR-018 section 3). Its caller runs on `push` only: GORA's provenance form
   requires the event `push` and the ref `refs/heads/main` (L5), so a `workflow_dispatch` run would
   produce evidence GORA refuses. The job `build` of the caller has a concurrency group.
-- **No registry tag names a version.** The platform images are pushed by digest, and the index
-  carries one tag, `run-<run id>-<attempt>`, a name of the run that no one reads, as
-  `own-image.yml` does; the tool and the action that is reused need a tag, though a registry could
-  keep an index by digest alone. `X.Y.Z-rc` is registration's.
+- **The build pushes by digest, and registration adds the registry tag.** The platform images are
+  pushed by digest, and the index carries one tag, `run-<run id>-<attempt>`, a name of the run
+  that no one reads, as `own-image.yml` does; the tool and the action that is reused need a tag,
+  though a registry could keep an index by digest alone. No tag the build pushes names a version:
+  `X.Y.Z-rc` is registration's, which `gora register` adds to the digest in the job `register`
+  of `candidate.yml`, with the run's own token (ADR-022 section 14).
 - **The merge of the change that adds it is its first live build, and that is the model.** Nothing
   is registered, so `gora changes` names `gora` for every first-parent commit after its
   declaration that changes more than release files (ADR-026 section 9). After the first

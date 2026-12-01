@@ -1,11 +1,12 @@
-"""Fakes for the registration tests: the code host, the registry, the verifier, the tag writer
-and the audit logger, and a stand-in for the evidence check (``gora.services.registration``,
-``gora register``).
+"""Fakes for the registration tests: the code host, the registry, the verifier, the tag writer,
+the registry tagger and the audit logger, and a stand-in for the evidence check
+(``gora.services.registration``, ``gora register``).
 
 The host answers from a table and records every question; the registry serves documents by
 digest and records every read; the verifier refuses every bundle and records each one it was
 asked; the writer keeps the tags it holds, records every tag it is asked to write and answers as
-the GitHub writer does; the audit logger keeps every event it records. ``StubEvidence`` replaces
+the GitHub writer does; the tagger does the same for registry tags, as the GHCR tagger does; the
+audit logger keeps every event it records. ``StubEvidence`` replaces
 ``verify_candidate`` where a test is about what registration does with a verified candidate and
 not about the evidence, which ``tests/unit/test_evidence.py`` and the end-to-end test of
 ``tests/integration/test_register.py`` hold on the real bundles.
@@ -14,7 +15,7 @@ not about the evidence, which ``tests/unit/test_evidence.py`` and the end-to-end
 import json
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from gora.adapters.ghcr import RegistryError
 from gora.adapters.github import TagExistsError
@@ -26,7 +27,7 @@ from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.release.tags import Tag
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
 from gora.services.registration import TagWriter
-from gora.services.registry import Registry
+from gora.services.registry import TAG_MOVED, Registry, RegistryTagger, RegistryTagMovedError
 
 # Two platform manifests of an index a test makes up.
 AMD64 = "sha256:" + "11" * 32
@@ -155,16 +156,20 @@ class FakeWriter:
 
     It answers as ``GitHubAdapter.create_tag`` does: a tag it holds with this commit and this
     message is returned and nothing is made; one it holds with another is ``TagExistsError``; any
-    other is made and held from then on.
+    other is made and held from then on. ``order`` is a list shared with a tagger's, where each
+    tag asked is appended.
     """
 
-    def __init__(self, held: Sequence[Tag] = ()) -> None:
+    def __init__(self, held: Sequence[Tag] = (), *, order: list[str] | None = None) -> None:
         self.held = {tag.name: tag for tag in held}
+        self.order = order
         self.asked: list[tuple[str, str, str]] = []
         self.made: list[Tag] = []
 
     def create_tag(self, name: str, commit: str, message: str) -> Tag:
         self.asked.append((name, commit, message))
+        if self.order is not None:
+            self.order.append(f"git {name}")
         found = self.held.get(name)
         if found is not None:
             if (found.commit, found.message) != (commit, message):
@@ -179,16 +184,69 @@ class FakeWriter:
 writer_port: TagWriter = FakeWriter()  # the fake serves the port: mypy checks it here
 
 
-class Recorder(AuditLogger):
-    """An audit logger that also keeps every event it records, in order."""
+class FakeTagger:
+    """A registry tagger that holds ``held``, a registry tag to the digest it points to, and
+    records every tag it is asked to write and every image it was made for.
 
-    def __init__(self, actor: str = "cli") -> None:
+    It answers as ``GhcrTagger.tag`` does: a tag it holds on this digest is ``present`` and
+    nothing is made; one on another digest is ``RegistryTagMovedError``; any other is made and
+    held from then on, ``created``. ``fails`` makes every call a ``RegistryError`` with those
+    words, as a failed write is. Called with an image, it is the factory of the port: it records
+    the image and answers itself. ``order`` is a list shared with a writer's, where each tag
+    asked is appended.
+    """
+
+    def __init__(
+        self,
+        held: Mapping[str, str] | None = None,
+        *,
+        fails: str | None = None,
+        order: list[str] | None = None,
+    ) -> None:
+        self.held = dict(held or {})
+        self.fails = fails
+        self.order = order
+        self.images: list[str] = []
+        self.asked: list[tuple[str, str]] = []
+        self.made: list[tuple[str, str]] = []
+
+    def __call__(self, image: str) -> "FakeTagger":
+        self.images.append(image)
+        return self
+
+    def tag(self, digest: str, tag: str) -> Literal["created", "present"]:
+        self.asked.append((digest, tag))
+        if self.order is not None:
+            self.order.append(f"registry {tag}")
+        if self.fails is not None:
+            raise RegistryError(self.fails)
+        found = self.held.get(tag)
+        if found == digest:
+            return "present"
+        if found is not None:
+            raise RegistryTagMovedError(f"the registry tag {tag} is on another digest: {TAG_MOVED}")
+        self.held[tag] = digest
+        self.made.append((digest, tag))
+        return "created"
+
+
+tagger_port: RegistryTagger = FakeTagger()  # the fake serves the port: mypy checks it here
+
+
+class Recorder(AuditLogger):
+    """An audit logger that also keeps every event it records, in order, and appends each to
+    ``order`` when it is given."""
+
+    def __init__(self, actor: str = "cli", *, order: list[str] | None = None) -> None:
         super().__init__(actor)
+        self.order = order
         self.events: list[dict[str, Any]] = []
 
     def record(self, action: str, **details: Any) -> dict[str, Any]:
         event = super().record(action, **details)
         self.events.append(event)
+        if self.order is not None:
+            self.order.append(f"event {action}")
         return event
 
     @property

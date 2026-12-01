@@ -10,6 +10,7 @@
 **Amended:** 2026-10-11 — the first candidate; `stable` before it (correction)
 **Amended:** 2026-10-16 — GORA's initial version is written `0.2.1-rc` (correction)
 **Amended:** 2026-11-30 — section 9: a sentence about tags that no longer exist is removed
+**Amended:** 2026-11-30 — section 2: a registry tag is a pointer, written check-then-act, never moved
 
 ---
 
@@ -108,7 +109,11 @@ The decisions were taken with the maintainer on 2026-10-08.
 ### 2. The final version is made by entering `prod`
 
 - **Registration** creates the annotated git tag `vX.Y.Z-rc` on the source commit and adds the
-  registry tag `X.Y.Z-rc` to the digest (ADR-022 section 6).
+  registry tag `X.Y.Z-rc` to the digest (ADR-022 section 6), the git tag first. The git tag and
+  the digest are the source of truth; a registry tag is a pointer. A registry such as GHCR does
+  not protect a tag, unlike a git tag under a ruleset, so GORA writes a registry tag
+  check-then-act and never moves one: absent, it is written; on the digest, nothing is written;
+  on another digest, it is refused, and a person decides.
 - **Every stage before `prod` holds `X.Y.Z-rc`.** The promotion pull request into `prod`, the last
   stage of every project (a condition of connecting), records `X.Y.Z` for the same digest. When
   it is merged, GORA creates the annotated git tag `vX.Y.Z` on the same source commit and adds
