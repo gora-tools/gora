@@ -11,16 +11,20 @@ Read from the file itself, offline (TESTING rule 6): each check is a function of
 text, and each statement is shown red here on a defect of its class (ADR-0016 rule 1), made as a
 change of the real file's text, before it is trusted on the real file.
 
-The file has four jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
+The file has five jobs: ``guard`` and ``changes``, which read and neither build nor sign, and
 ``build``, a call of ``build.yml`` that holds the registry and the OIDC token for it and no GORA
 identity (no environment, no secret passed or inherited); what ``build.yml`` holds is
 ``tests/unit/test_build_workflow.py``'s. The fourth, ``register``, builds and signs nothing,
 writes the rc tag through its own token and the registry tag through the run's own, and the
 invariants of its own, its two ``write``s included, are ``tests/unit/test_candidate_register.py``'s:
 this file holds the set of jobs, the environments, the places the tokens are set, the limits and
-what no job that reads holds, ``register``'s ``packages: write`` the one exemption. The defects
-of this file change the text of the file before the job ``register``, where each anchor appears
-once, and keep the rest, but for the places of the token of Actions, which change the job.
+what no job that reads holds, ``register``'s ``packages: write`` the one exemption. The fifth,
+``attest``, is a call of ``attest.yml`` as ``build`` is of ``build.yml``, the last job of the file:
+it holds the four permissions of the called job, which signs and pushes GORA's verification
+summary, and no GORA identity, and ``tests/unit/test_attest_workflow.py`` holds it and the
+workflow it calls. The defects of this file change the text of the file before the job
+``register``, where each anchor appears once, and keep the rest, but for the places of the token of
+Actions and the step ``packages`` appends, which change the job ``register`` alone.
 
 What the test holds is the token's source in this file. The core still passes any installation
 token, and a first live run on ``main`` is the only proof that the job runs. Comments of the
@@ -273,15 +277,16 @@ def environment_problems(document: Document) -> list[str]:
 
 
 def jobs_problems(document: Document) -> list[str]:
-    """The file holds no job but `guard`, `changes`, `build` and `register`, and no `id-token` or
-    `write` appears under `guard` or `changes`: a fifth job, which the checks of the four named
-    would not see, is found. `build` may hold `packages: write` and `id-token: write`, which
-    `permissions` holds to exactly those; `register` its token's `permission-contents: write`,
-    which tests/unit/test_candidate_register.py holds to that one."""
+    """The file holds no job but `guard`, `changes`, `build`, `register` and `attest`, and no
+    `id-token` or `write` appears under `guard` or `changes`: a sixth job, which the checks of the
+    five named would not see, is found. `build` may hold `packages: write` and `id-token: write`,
+    which `permissions` holds to exactly those; `register` its token's `permission-contents:
+    write`, which tests/unit/test_candidate_register.py holds to that one; `attest` the four
+    permissions of the job it calls, which tests/unit/test_attest_workflow.py holds."""
     jobs = document.get("jobs") or {}
     bad = []
-    if set(jobs) != {"guard", "changes", "build", "register"}:
-        bad.append(f"jobs: {sorted(jobs)}, not guard, changes, build and register alone")
+    if set(jobs) != {"guard", "changes", "build", "register", "attest"}:
+        bad.append(f"jobs: {sorted(jobs)}, not guard, changes, build, register and attest alone")
     bad += [
         f"jobs: {text!r} appears under {name}"
         for name in NEVER_WRITING_JOBS
@@ -582,8 +587,10 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     reading of it reads it."""
     document = _load(_real())
     assert document["name"] == "Candidate"
-    assert set(document["jobs"]) == {"guard", "changes", "build", "register"}
+    assert set(document["jobs"]) == {"guard", "changes", "build", "register", "attest"}
+    assert list(document["jobs"])[-1] == "attest"
     assert _job(document, "build")["uses"] == CALLED
+    assert _job(document, "attest")["uses"] == "./.github/workflows/attest.yml"
     steps = _steps(document, "changes")
     for match in (
         _uses("actions/checkout@"),
@@ -614,11 +621,31 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
 # --- each statement is shown red on a defect of its class ----------------------------------
 
 
-# The line that opens the job `register`, the last of the file. The job repeats the anchors of
-# the jobs before it (the environment, the limit, the token inputs, the clone, the sync), so a
-# defect of this file's table changes the text before it, where each anchor appears once, and
-# keeps the job as it is: the job's own defects are tests/unit/test_candidate_register.py's.
+# The line that opens the job `register`, the one before the last of the file. The job repeats
+# the anchors of the jobs before it (the environment, the limit, the token inputs, the clone, the
+# sync), so a defect of this file's table changes the text before it, where each anchor appears
+# once, and keeps the job as it is: the job's own defects are
+# tests/unit/test_candidate_register.py's. The job `attest` follows it, and is outside it.
 REGISTER_JOB = "\n  register:\n"
+# A line that opens a job: a name at the two-space indent of `jobs`, and nothing after it.
+JOB_LINE = re.compile(r"  [\w-]+:\n")
+
+
+def _split_register(text: str) -> tuple[str, str, str]:
+    """The text up to and including the line that opens the job `register`, the job's own text,
+    and the text after it: the next job of the file, with the comment lines at the two-space
+    indent just above it, which belong to that job, or nothing when `register` is the last."""
+    before, opens, rest = text.partition(REGISTER_JOB)
+    assert opens, "the workflow has no job register"
+    lines = rest.splitlines(keepends=True)
+    end = len(lines)
+    for number, line in enumerate(lines):
+        if JOB_LINE.fullmatch(line):
+            end = number
+            while end > 0 and lines[end - 1].startswith("  #"):
+                end -= 1
+            break
+    return before + opens, "".join(lines[:end]), "".join(lines[end:])
 
 
 def _replace(old: str, new: str) -> Callable[[str], str]:
@@ -638,10 +665,10 @@ def _append(step: str) -> Callable[[str], str]:
 TOKEN_SOURCE = "${{ steps.token.outputs.token }}"
 TOKEN_LINE = f"          {SETTING}: {TOKEN_SOURCE}\n"
 SYNC_STEP = f"      - name: Install the locked environment\n        run: {SYNC}\n"
-# A fourth job, which holds what the jobs that ask never hold: the checks of the three jobs the
-# file names saw nothing of it.
-FOURTH_JOB = (
-    "\n  fourth:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+# A job that is none of the five, which holds what the jobs that ask never hold: the checks of the
+# jobs the file names saw nothing of it.
+EXTRA_JOB = (
+    "\n  extra:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
     "    permissions:\n      id-token: write\n    steps:\n      - run: echo hi\n"
 )
 CALLED_LINE = f"    uses: {CALLED}\n"
@@ -678,13 +705,24 @@ def _a_step_between(text: str) -> str:
 
 def _in_register(old: str, new: str) -> Callable[[str], str]:
     """A change of the text of the job `register` alone, where the anchor is there once: the
-    places of the token of Actions are in that job."""
+    places of the token of Actions are in that job. The job `attest` after it is outside it."""
 
     def defect(text: str) -> str:
-        before, opens, job = text.partition(REGISTER_JOB)
-        assert opens, "the workflow has no job register"
+        before, job, after = _split_register(text)
         assert job.count(old) == 1, f"{old!r} is not in the job register exactly once"
-        return before + opens + job.replace(old, new)
+        return before + job.replace(old, new) + after
+
+    return defect
+
+
+def _at_the_end_of_register(step: str) -> Callable[[str], str]:
+    """A step at the end of the job `register`, which is not the end of the file: the job
+    `attest` follows it."""
+
+    def defect(text: str) -> str:
+        before, job, after = _split_register(text)
+        assert after, "the workflow has no job after the job register"
+        return before + job + step + after
 
     return defect
 
@@ -805,7 +843,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ),
         ["permissions", "jobs"],
     ),
-    ("a-fourth-job-that-holds-id-token-write", _append(FOURTH_JOB), ["jobs"]),
+    ("a-job-not-named-that-holds-id-token-write", _append(EXTRA_JOB), ["jobs"]),
     # the job that calls build.yml: a call, and no GORA identity
     (
         "an-environment-on-build",
@@ -1011,10 +1049,11 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         (f"a-step-that-runs-{word}", _step_in_changes(word), ["builds"])
         for word in ("docker", "crane", "cosign", "syft")
     ],
-    # `packages` in `register` but its job's `packages: write`
+    # `packages` in `register` but its job's `packages: write`: a step at the end of the job, which
+    # the job `attest` follows
     (
         "packages-elsewhere-in-register",
-        _append("\n      - name: Run it\n        run: echo packages\n"),
+        _at_the_end_of_register("\n      - name: Run it\n        run: echo packages\n"),
         ["builds"],
     ),
 ]

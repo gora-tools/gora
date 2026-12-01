@@ -15,6 +15,7 @@
 **Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
 **Amended:** 2026-11-29 — a change log line puts the scope first (correction)
 **Amended:** 2026-11-30 — the reading of the evidence check's summary is built (`gora summary`)
+**Amended:** 2026-12-01 — the attester `attest.yml` is built; its summaries sit behind the fallback tag
 
 ---
 
@@ -174,7 +175,9 @@ is itself a check with a pass or a fail.
 - **Portable.** Where the registry serves OCI referrers (ADR-018, Consequences, names it an open
   question for GHCR), a CD system or an admission controller can require a `PASSED` summary for
   each verification of `staging` before a digest runs in `prod`, as it can require its
-  provenance.
+  provenance. On GHCR, which does not serve the referrers API, GORA attaches its summaries
+  behind the referrers fallback tag `sha256-<digest>`, where cosign's bundles are, through
+  `actions/attest` in the attesting workflow (section 8; ADR-018 section 4).
 
   *Amended 2026-11-27 (ADR-018, the note of 2026-11-27 under "Consequences"):* the open question
   is answered for GHCR: it does not serve the referrers API, and cosign's bundles there are
@@ -454,8 +457,8 @@ nothing private. GORA's attester is a Sigstore identity on the public instance r
 key: the issuer `https://token.actions.githubusercontent.com` and the identity of its reusable
 attesting workflow at `main`,
 `https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main`, a workflow
-not built yet, issued as section 7 says and bound to the repository `gora-tools/gora` at
-`refs/heads/main`. There is no key to keep, and its summaries enter the public log. Its builder
+that `candidate.yml` calls (release-model section 13), issued as section 7 says and bound to the
+repository `gora-tools/gora` at `refs/heads/main`. There is no key to keep, and its summaries enter the public log. Its builder
 will be the same kind of identity, its reusable release workflow at `main` (ADR-018 section 3).
 "Its plan does not offer GitHub's instance to a private repository" no longer applies; its
 signatures are on the public instance. Its journal, the run log (`GORA_AUDIT_LOG=-`), is public
@@ -476,7 +479,7 @@ Per ADR-016 rule 6. All are planned, but for what a row says is built.
 | A record's times are within the bounds of section 7 | attestation verification; built in part for the summary of the evidence check: its `timeVerified` not more than five minutes after the reading (`attestations.summary_problems`) | `runtime-check`, `test` |
 | An attester's key is reachable only by the attesting job | the reference workflow; review | `review-only` |
 | A CI identity counts only from a certificate whose source repository identifier, source ref and, for a builder, source commit are the ones its role requires | signature verification | `runtime-check`, `test` |
-| An attester's identity is issued only to the attesting workflow's jobs in the release repository at `main` | the reference workflow; review | `review-only` |
+| An attester's identity is issued only to the attesting workflow's jobs in the release repository at `main` | the reference workflow `.github/workflows/attest.yml`, whose one job runs in the environment `gora-attest`, from `main`, and runs no code of its caller's checkout, held by `tests/unit/test_attest_workflow.py`; review | `test`, `review-only` |
 | No signer is both a builder and an attester | the policy model (ADR-026 section 4) | `runtime-check`, `test` |
 | An attester is removed only when no holding a stage holds or may roll back to depends on it alone | GORA's required status | `runtime-check` |
 | An expired required check of an open GORA pull request runs again | the stage loop | `runtime-check`, `test` |
