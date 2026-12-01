@@ -7,11 +7,13 @@ held to it by a test. To write them after a model change:
 
     uv run python -m gora.api.schemas contracts/schemas/api/v1
 
-Two bodies are published. ``changes``: the body of ``gora changes --output json``, which the
+Three bodies are published. ``changes``: the body of ``gora changes --output json``, which the
 API's ``GET /v1/projects/{p}/changes`` will serve (the route waits for the server's clones,
 ADR-006). ``register``: the body of ``gora register --output json``, with or without
 ``--dry-run``, which the API's ``POST /v1/projects/{p}/artifacts/{a}/candidates`` will serve,
 with ``validate_only`` for a dry run (ADR-023 section 4), under the same wait for clones.
+``summary``: the body of ``gora summary --output json``, which the API's
+``GET /v1/projects/{p}/artifacts/{a}/summary`` will serve, under the same wait for clones.
 """
 
 import json
@@ -24,6 +26,7 @@ from pydantic import BaseModel
 from gora.domain.release_repository.schema import DIALECT, Generator
 from gora.services.changes import Changes
 from gora.services.registration import Registration
+from gora.services.summary import Summary
 
 SCHEMAS = "https://gora.tools/schemas/api/v1"
 
@@ -31,6 +34,7 @@ SCHEMAS = "https://gora.tools/schemas/api/v1"
 FILES: dict[str, tuple[str, type[BaseModel], str]] = {
     "Changes": ("changes.json", Changes, "GORA changes, API v1"),
     "Registration": ("register.json", Registration, "GORA register, API v1"),
+    "Summary": ("summary.json", Summary, "GORA summary, API v1"),
 }
 
 # Descriptions for readers of the contract, one per schema and per definition.
@@ -64,6 +68,34 @@ DESCRIPTIONS = {
     ),
     "BuildLevel": (
         "The SLSA build level a provenance gives: SLSA_BUILD_LEVEL_2 or SLSA_BUILD_LEVEL_3."
+    ),
+    "Summary": (
+        "The verification summary of a digest's evidence check, computed again: the body of "
+        "`gora summary --output json`. The evidence check passed: commit is the source commit "
+        "the image index carries, level the lowest build level among the provenances of the "
+        "build. outcome is attest, with predicate the predicate of predicateType for the "
+        "policy's attester to sign; or present, with predicate null, when a summary that "
+        "attester signed already records this result. Nothing is written. Every field is "
+        "present."
+    ),
+    "Predicate": (
+        "The predicate of a SLSA verification summary of the evidence check, as GORA writes it: "
+        "the attester as verifier.id, the time of the computation in UTC, the image and its "
+        "digest as resourceUri, the release repository at the commit its files were read at as "
+        "policy.uri with no fragment and their policy digest, PASSED, and the build level. No "
+        "other field."
+    ),
+    "Verifier": (
+        "The verifier: git+https://, the release repository, #attester/ and the name the "
+        "policy gives the attester that signs the summary."
+    ),
+    "PolicyReference": (
+        "The policy the evidence check applied: git+https://, the release repository, @ and the "
+        "commit its files were read at, with no fragment, and their policy digest."
+    ),
+    "PolicyDigest": (
+        "The policy digest of the release files the evidence check applied (ADR-026 section "
+        "15), as its 64 lower-case hex digits."
     ),
 }
 

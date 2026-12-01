@@ -14,6 +14,7 @@
 **Amended:** 2026-11-27 — GHCR does not serve the referrers API (ADR-018)
 **Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
 **Amended:** 2026-11-29 — a change log line puts the scope first (correction)
+**Amended:** 2026-11-30 — the reading of the evidence check's summary is built (`gora summary`)
 
 ---
 
@@ -463,16 +464,16 @@ and kept as long as the repository's retention allows, at most 90 days for a pub
 
 ### 9. Invariants and their enforcement
 
-Per ADR-016 rule 6. All are planned.
+Per ADR-016 rule 6. All are planned, but for what a row says is built.
 
 | Invariant | Enforced by | Class |
 | --- | --- | --- |
 | Every counted result in a final state has an attestation; a newer one adds one | the stage loop | `runtime-check`, `test` |
 | Only a run with GORA's write identity attests; a read or a dry run writes nothing | the stage loop | `test` |
-| An attestation counts only when signed by a named attester and bound to the holding's digest, stage, artifact, setting commit and policy digest | attestation verification | `runtime-check`, `test` |
+| An attestation counts only when signed by a named attester and bound to the holding's digest, stage, artifact, setting commit and policy digest | attestation verification; built for the summary of the evidence check, which counts only when signed by the policy's attester and naming the digest, the policy digest and the level the check computes (`attestations.summary_problems`, `gora summary`) | `runtime-check`, `test` |
 | For each verification, the result with the newest creation time decides | the eligibility computation | `test` |
 | A signer is a Sigstore identity with its instance, or a public key; a key signature needs no log | signature verification | `runtime-check`, `test` |
-| A record's times are within the bounds of section 7 | attestation verification | `runtime-check`, `test` |
+| A record's times are within the bounds of section 7 | attestation verification; built in part for the summary of the evidence check: its `timeVerified` not more than five minutes after the reading (`attestations.summary_problems`) | `runtime-check`, `test` |
 | An attester's key is reachable only by the attesting job | the reference workflow; review | `review-only` |
 | A CI identity counts only from a certificate whose source repository identifier, source ref and, for a builder, source commit are the ones its role requires | signature verification | `runtime-check`, `test` |
 | An attester's identity is issued only to the attesting workflow's jobs in the release repository at `main` | the reference workflow; review | `review-only` |

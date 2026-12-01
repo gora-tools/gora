@@ -59,7 +59,7 @@ not from a default location. A secret is set by whoever starts the process, neve
 | --- | --- | --- |
 | `GORA_GITHUB_ORG` | GitHub organisation (declared; no command reads it yet) | `gora-tools` |
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
-| `GORA_GITHUB_TOKEN` | An installation token of a GitHub App (`ghs_`), in CI GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub (`gora changes`, `gora register`), and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one; a token of a user account is refused; a secret, never printed | unset |
+| `GORA_GITHUB_TOKEN` | An installation token of a GitHub App (`ghs_`), in CI GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub (`gora changes`, `gora register`, `gora summary`), and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one; a token of a user account is refused; a secret, never printed | unset |
 | `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
 | `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (no command posts one yet) | `false` |
 | `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (no command reads it yet) | unset |
@@ -67,7 +67,7 @@ not from a default location. A secret is set by whoever starts the process, neve
 | `GORA_SLACK_APP_TOKEN` | Slack app-level token for incoming commands (declared; not read yet) | unset |
 | `GORA_SLACK_SIGNING_SECRET` | Verifies Slack HTTP requests (declared; not read yet) | unset |
 | `GORA_LOG_LEVEL` | Log level (declared; no command reads it yet) | `INFO` |
-| `GORA_GIT` | Absolute path of the git the Git adapter runs, never looked up on `PATH`; a relative or empty value is refused (`gora changes` and `gora register`, with or without `--dry-run`, run it) | `/usr/bin/git` |
+| `GORA_GIT` | Absolute path of the git the Git adapter runs, never looked up on `PATH`; a relative or empty value is refused (`gora changes`, `gora register`, with or without `--dry-run`, and `gora summary` run it) | `/usr/bin/git` |
 | `GORA_AUDIT_LOG` | Absolute path of the audit journal, or `-` for standard error; empty counts as unset, relative is a usage error | see below |
 | `GORA_REVISION` | The source commit the image was built from; the release image sets it at build (`gora version`) | `unknown` |
 | `GORA_VERSION` | The version GORA runs as; a deployment sets it, since the artifact does not carry it (L9) | `not set` |
@@ -104,7 +104,8 @@ opens it before it does anything else, its own arguments included; `gora registe
 `registration`. Its location, in order: `GORA_AUDIT_LOG`,
 then `$XDG_STATE_HOME/gora/audit.jsonl` (when set and absolute), then
 `$HOME/.local/state/gora/audit.jsonl`. The directory is created `0700` and the file `0600`.
-`gora version`, `gora changes` and `gora register --dry-run`, which only read, never create it.
+`gora version`, `gora changes`, `gora register --dry-run` and `gora summary`, which only read,
+never create it.
 A container with a read-only `HOME` needs `GORA_AUDIT_LOG` for mutating commands. A process that
 runs without a person, a pipeline or GORA's server, sets `GORA_AUDIT_LOG=-`: each event is one
 JSON line on standard error, no file is created, and standard error must be blocking and not the

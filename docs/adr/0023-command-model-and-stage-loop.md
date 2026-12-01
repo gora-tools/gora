@@ -13,6 +13,7 @@
 **Amended:** 2026-10-24 — a host's offer in the comparison table is dated (correction)
 **Amended:** 2026-11-15 — GORA's keys are held by a signer, and a token is made per operation (L22)
 **Amended:** 2026-11-15 — the project is `-p` or `GORA_PROJECT`, never a clone's (ADR-026, ADR-017)
+**Amended:** 2026-11-30 — the command summary reads a digest's verification summary (ADR-027)
 
 ---
 
@@ -64,7 +65,8 @@ Commands that write are named by their verb; commands that read are named by wha
 | `gora status [STAGE]` | What each stage holds, the state of each artifact in each stage (section 9) and how long it has been in it | nothing |
 | `gora history STAGE` | The manifest commits that changed the stage: what changed, when, through which pull request; for `prod`, its platform states `prod/YYYY.MM.DD.N` | nothing |
 | `gora digest STAGE [ARTIFACT]` | The digest a stage holds, for a pipeline that deploys on merge (ADR-019 section 6) | nothing |
-| `gora register ARTIFACT --digest DIGEST` | The project's CI hands over a build: GORA verifies its evidence (ADR-018), computes the version and creates the rc tag (ADR-022 section 6) | tags, attestation; the first stage's pull request |
+| `gora register ARTIFACT --digest DIGEST` | The project's CI hands over a build: GORA verifies its evidence (ADR-018), computes the version and creates the rc tag (ADR-022 section 6); its verification summary is computed by `gora summary` and signed by `attest.yml` (ADR-027 section 7) | tags; the first stage's pull request |
+| `gora summary ARTIFACT --digest DIGEST` | The verification summary of a digest's evidence check, computed again (ADR-018 section 4, ADR-027 section 2): the predicate for the policy's attester to sign, or `present` when it signed one that records this result | nothing |
 | `gora promote STAGE [ARTIFACT]` | Opens the promotion pull request into STAGE, or finds the open one; across the sign-off gate this is the sign-off pull request | pull request |
 | `gora reject ARTIFACT VERSION --reason TEXT` | Records a person's rejection (ADR-022 section 8; section 10) | pull request |
 | `gora rollback STAGE ARTIFACT --to VERSION --reason TEXT` | Rollback kind A (ADR-022 section 10): the artifact returns to VERSION, and the version it leaves is rejected (section 10) | pull request |
@@ -154,8 +156,9 @@ Commands that write are named by their verb; commands that read are named by wha
   always for one artifact. A platform state is its tag, `prod/2026.10.05.1`.
   *Amended 2026-10-09 (ADR-024 section 1):* `1.4.0-rc`, without a counter, as the note after
   the examples says.
-- **Digests.** A person never types a digest. `register` is the only command that takes one,
-  and its caller is the project's CI.
+- **Digests.** A person never types a digest. `register` and `summary` are the only commands
+  that take one, and each is called by CI: `register` by the project's, `summary` by the
+  workflow that signs GORA's verification summary (ADR-027 section 7).
 
 Examples:
 
@@ -184,6 +187,7 @@ CLI command maps to the methods of one resource:
 | `history STAGE` | `GET projects/{p}/stages/{s}/states` |
 | `digest STAGE ARTIFACT` | `GET projects/{p}/stages/{s}/artifacts/{a}` |
 | `register ARTIFACT` | `POST projects/{p}/artifacts/{a}/candidates` |
+| `summary ARTIFACT` | `GET projects/{p}/artifacts/{a}/summary` |
 | `promote STAGE ARTIFACT` | `POST projects/{p}/stages/{s}/promotions` |
 | `reject ARTIFACT VERSION` | `POST projects/{p}/artifacts/{a}/versions/{v}:reject` |
 | `rollback STAGE ...` | `POST projects/{p}/stages/{s}:rollback` |

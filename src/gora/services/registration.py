@@ -11,9 +11,12 @@ rc tag on the commit, with that message, through the port ``TagWriter`` this mod
 version with no prefix, on the digest, through the port ``RegistryTagger``
 (``gora.services.registry``), and answers ``registered``. The git tag and the digest are the
 source of truth, and a registry tag is a pointer that GORA writes check-then-act and never
-moves (ADR-024 section 2). Decided, not built: GORA's verification summary (ADR-018 section 7,
-ADR-027 section 2), and the Slack post (ADR-015). The journal is the caller's: the CLI attaches
-it before anything is read (ADR-017, failure policy rule 1).
+moves (ADR-024 section 2). GORA's verification summary of the evidence check is computed by
+``gora summary`` (``gora.services.summary``), not here; decided, not built: its signature by
+``attest.yml`` (ADR-018 section 7, ADR-027 sections 2 and 7), and the Slack post (ADR-015). The
+evidence check is given the policy's attesters that are Sigstore identities of the public
+instance, so a summary of theirs on the digest is left out of the set. The journal is the
+caller's: the CLI attaches it before anything is read (ADR-017, failure policy rule 1).
 
 Built for ``S == R`` as ``gora changes`` is: an artifact whose source is not the project is the
 separate shape (ADR-026 section 9), decided and not built, and is refused by name.
@@ -79,6 +82,7 @@ checks every value before it calls.
 
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, Literal, Protocol
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -103,7 +107,8 @@ from gora.domain.release.tags import (
 )
 from gora.domain.release_repository import v1alpha1
 from gora.domain.release_repository.canonical import policy_digest
-from gora.domain.release_repository.tree import is_layout_path, load_tree
+from gora.domain.release_repository.files import ReleaseFile
+from gora.domain.release_repository.tree import ReleaseTree, is_layout_path, load_tree
 from gora.domain.release_repository.v1alpha1 import (
     Digest,
     IdentitySigner,
@@ -272,29 +277,18 @@ def register(
     if head is None:
         head = host.branch_head(BRANCH)
 
-    tree = load_tree(
-        [e for e in clone.entries(head, LAYOUT) if is_layout_path(e.path)],
-        release_repository=project,
-    )
-    declared = tree.artifacts.get(artifact)
-    if declared is None:
-        raise RegistrationError(f"{artifact}: {NOT_DECLARED}")
-    model = declared.model
-    assert isinstance(model, v1alpha1.Artifact)  # a file of artifacts/ is a declaration
-    policy = tree.policy.model
-    assert isinstance(policy, v1alpha1.Policy)
+    found_at = declared_at(clone, head, project=project, artifact=artifact)
+    declared, model, policy = found_at.declared, found_at.model, found_at.policy
     spec = model.spec
-    if spec.source.repository != project:
-        raise RegistrationError(f"{artifact}: {SEPARATE_SHAPE}")
 
-    builders = _builders(policy, spec.builders)
+    builders = checked_builders(policy, spec.builders)
 
     try:
         source = registry(spec.image)
         target = None if tagger is None else tagger(spec.image)
     except ValueError as error:  # the declaration's image is on a registry GORA does not read
         raise RegistrationError(f"{artifact}: {error}") from None
-    commit = _commit(source, digest)
+    commit = index_commit(source, digest)
 
     check_first_parent(clone, head, commit)
 
@@ -339,6 +333,7 @@ def register(
         repository=spec.source.repository,
         repository_id=host.repository_id(),
         builders=builders,
+        attesters=public_attesters(policy),
         sbom_floor=policy.spec.evidence.sbom.min_version,
         registry=source,
         verifier=verifier,
@@ -349,7 +344,7 @@ def register(
         artifact=artifact,
         image=spec.image,
         digest=digest,
-        policy_digest=policy_digest(tree.policy.document, declared.document),
+        policy_digest=policy_digest(found_at.tree.policy.document, declared.document),
     )
     planned = Registration(
         project=project,
@@ -423,8 +418,52 @@ def _registered(newest: Newest) -> RegisteredCandidate:
     return RegisteredCandidate(version=str(newest.version), commit=newest.commit)
 
 
-def _builders(policy: v1alpha1.Policy, names: list[str]) -> list[IdentitySigner]:
-    """The signers the policy names as the artifact's builders; a key, or an identity of
+@dataclass(frozen=True)
+class Declared:
+    """The release files at a head, loaded as one tree, and the artifact's declaration in it:
+    its file, its model, and the policy's model."""
+
+    tree: ReleaseTree
+    declared: ReleaseFile
+    model: v1alpha1.Artifact
+    policy: v1alpha1.Policy
+
+
+def declared_at(clone: GitRepository, head: str, *, project: str, artifact: str) -> Declared:
+    """Step 2: the release files at ``head`` loaded as one tree (``InvalidReleaseTreeError``
+    otherwise), the artifact declared there and its source the project: an artifact that is not
+    declared, and the separate shape, are refused by name. ``gora summary`` takes the same step
+    (``gora.services.summary``)."""
+    tree = load_tree(
+        [e for e in clone.entries(head, LAYOUT) if is_layout_path(e.path)],
+        release_repository=project,
+    )
+    declared = tree.artifacts.get(artifact)
+    if declared is None:
+        raise RegistrationError(f"{artifact}: {NOT_DECLARED}")
+    model = declared.model
+    assert isinstance(model, v1alpha1.Artifact)  # a file of artifacts/ is a declaration
+    policy = tree.policy.model
+    assert isinstance(policy, v1alpha1.Policy)
+    if model.spec.source.repository != project:
+        raise RegistrationError(f"{artifact}: {SEPARATE_SHAPE}")
+    return Declared(tree=tree, declared=declared, model=model, policy=policy)
+
+
+def public_attesters(policy: v1alpha1.Policy) -> list[IdentitySigner]:
+    """The policy's attesters that are Sigstore identities of the public instance: the ones the
+    evidence check leaves out of the set (``verify_candidate``). A ``publicKey`` attester, or
+    one of GitHub's instance, is decided, not built (ADR-027 section 7): its bundle is refused
+    as one that verifies as neither a builder's nor an attester's."""
+    return [
+        signer
+        for signer in policy.spec.attesters.values()
+        if isinstance(signer, IdentitySigner) and signer.sigstore == "public"
+    ]
+
+
+def checked_builders(policy: v1alpha1.Policy, names: list[str]) -> list[IdentitySigner]:
+    """Step 3: the signers the policy names as the artifact's builders; a key, or an identity of
     GitHub's instance, is refused by name: decided, not built."""
     found: list[IdentitySigner] = []
     for name in names:
@@ -437,8 +476,8 @@ def _builders(policy: v1alpha1.Policy, names: list[str]) -> list[IdentitySigner]
     return found
 
 
-def _commit(source: Registry, digest: str) -> str:
-    """The source commit the index at ``digest`` carries as its revision (L9)."""
+def index_commit(source: Registry, digest: str) -> str:
+    """Step 4: the source commit the index at ``digest`` carries as its revision (L9)."""
     try:
         index = platform_manifests(source.manifest(digest))
     except EvidenceError as error:

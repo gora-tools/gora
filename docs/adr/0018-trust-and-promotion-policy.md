@@ -16,6 +16,7 @@
 **Amended:** 2026-11-27 — the SBOM floor names no version of a tool (ADR-011)
 **Amended:** 2026-11-27 — GHCR keeps the bundles behind the referrers fallback tag (ADR-006)
 **Amended:** 2026-11-30 — section 7: a registry tag is a pointer, written check-then-act, never moved
+**Amended:** 2026-11-30 — a summary of an attester is left out of the evidence set
 
 ---
 
@@ -260,6 +261,13 @@ verification, with the status it records in an extension field. The code host de
 statuses by age; these summaries keep the results as long as the digest. Both kinds are signed as an
 attester the policy names, a Sigstore identity or a key, which "signed with GORA's own OIDC
 identity" above reads as.
+
+The evidence check verifies each bundle of a digest with the builders the policy names as the
+signers. A bundle of an attester the policy names, bound to the release repository at `main`
+(ADR-027 section 7), is left out of the evidence set, neither required nor refused: GORA's own
+summaries sit on the digests they are about, and every later check of that digest, a
+promotion's included, finds them there. Only a bundle of neither a builder nor an attester is
+refused, and so is an attester's bundle without that binding.
 
 ### 5. Release BOM is not an SBOM
 
