@@ -12,7 +12,9 @@ setting read and no request made. ``code_host`` takes a full name and the settin
 name, and returns the port (``CodeHost``). ``tag_writer`` does the same for registration's one
 write, the port ``TagWriter`` (``gora.services.registration``), from a mapping of its own whose
 hosts are those of ``CODE_HOSTS`` (a test holds the two equal): for ``github.com`` it is the
-writer, ``GitHubAdapter``, given the audit logger its events go to. A caller's error is a
+writer, ``GitHubAdapter``, given the audit logger its events go to. ``promotion_host`` does the
+same for the stage loop's reads and writes, the port ``PromotionHost``
+(``gora.services.reconcile``), from a third mapping. A caller's error is a
 ``ValueError`` before any request: a host with no entry, which is named through
 ``gora.text.visible`` (an empty host, and one too long to name, have their own words), a full
 name its host's grammar refuses, an empty setting, or a token the GitHub core refuses (a token
@@ -30,6 +32,7 @@ from gora.audit.logger import AuditLogger
 from gora.config.settings import Settings
 from gora.domain.release.identifiers import SOURCE_REPOSITORY, Grammar
 from gora.services.code_host import CodeHost
+from gora.services.reconcile import PromotionHost
 from gora.services.registration import TagWriter
 from gora.text import visible
 
@@ -42,9 +45,13 @@ NO_HOST = "a repository's full name begins with its host"
 HOST_TOO_LONG = f"the host of a repository's full name is over {MAX_HOST} characters"
 NO_TOKEN = f"{GITHUB_VAR} is required to read a repository on github.com"
 NO_WRITE_TOKEN = f"{GITHUB_VAR} is required to write a tag to a repository on github.com"
+NO_PROMOTION_TOKEN = f"{GITHUB_VAR} is required to promote on a repository on github.com"
 
 type Factory = Callable[[str, Settings, httpx2.BaseTransport | None], CodeHost]
 type WriterFactory = Callable[[str, Settings, AuditLogger, httpx2.BaseTransport | None], TagWriter]
+type PromotionFactory = Callable[
+    [str, Settings, AuditLogger, httpx2.BaseTransport | None], PromotionHost
+]
 
 
 def _github_token(settings: Settings, missing: str) -> str:
@@ -74,13 +81,29 @@ def _github_writer(
     )
 
 
+def _github_promotions(
+    repository: str,
+    settings: Settings,
+    audit: AuditLogger,
+    transport: httpx2.BaseTransport | None,
+) -> PromotionHost:
+    token = _github_token(settings, NO_PROMOTION_TOKEN)
+    return GitHubAdapter(
+        repository.removeprefix("github.com/"), token, audit=audit, transport=transport
+    )
+
+
 # One entry for each host GORA reads. The adapter is checked against ``CodeHost`` where its
-# factory returns it. ``GRAMMARS`` and ``TAG_WRITERS`` have the same hosts: a test holds the
-# three equal.
+# factory returns it. ``GRAMMARS``, ``TAG_WRITERS`` and ``PROMOTION_HOSTS`` have the same hosts:
+# a test holds the four equal.
 CODE_HOSTS: Mapping[str, Factory] = MappingProxyType({"github.com": _github})
 GRAMMARS: Mapping[str, Grammar] = MappingProxyType({"github.com": SOURCE_REPOSITORY})
 # One entry for each host GORA writes a tag to, checked against ``TagWriter`` the same way.
 TAG_WRITERS: Mapping[str, WriterFactory] = MappingProxyType({"github.com": _github_writer})
+# One entry for each host GORA promotes on, checked against ``PromotionHost`` the same way.
+PROMOTION_HOSTS: Mapping[str, PromotionFactory] = MappingProxyType(
+    {"github.com": _github_promotions}
+)
 
 
 def check_repository(repository: str) -> None:
@@ -121,4 +144,18 @@ def tag_writer(
     with; its events go to ``audit``."""
     check_repository(repository)
     factory = TAG_WRITERS[repository.partition("/")[0]]
+    return factory(repository, settings, audit, transport)
+
+
+def promotion_host(
+    repository: str,
+    settings: Settings,
+    *,
+    audit: AuditLogger,
+    transport: httpx2.BaseTransport | None = None,
+) -> PromotionHost:
+    """The adapter that reads and writes the promotions of ``repository``, a full name, by the
+    host the name begins with; its events go to ``audit``."""
+    check_repository(repository)
+    factory = PROMOTION_HOSTS[repository.partition("/")[0]]
     return factory(repository, settings, audit, transport)

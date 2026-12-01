@@ -1,10 +1,14 @@
 """GORA application settings."""
 
 import os
+import re
 from functools import lru_cache
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings
+
+_APP_ID = re.compile(r"[1-9][0-9]*")
+MAX_APP_ID = 2**63 - 1
 
 
 class Settings(BaseSettings):
@@ -30,6 +34,11 @@ class Settings(BaseSettings):
     # The token of the registry tag `gora register` writes on ghcr.io: an installation token
     # (ghs_), in CI the run's GITHUB_TOKEN with packages: write (ADR-022 section 14).
     registry_token: SecretStr = SecretStr("")
+    # GORA's App's id on the host, read only for the approval guard of ``gora reconcile``: the
+    # required status ``gora`` must be bound to this App (ADR-023 section 8). Not a second source
+    # of the id: on GitHub its value comes from the environment variable GORA_APP_ID of the
+    # environment ``gora`` alone. Unset, or empty, no approval stage is opened.
+    github_app_id: int | None = None
     slack_bot_token: SecretStr = SecretStr("")  # xoxb-… (post messages + commands)
     slack_app_token: SecretStr = SecretStr("")  # xapp-… (Socket Mode, incoming — later)
     slack_signing_secret: SecretStr = SecretStr("")  # verify HTTP-mode requests
@@ -43,6 +52,23 @@ class Settings(BaseSettings):
     git: str = "/usr/bin/git"
 
     model_config = {"env_prefix": "GORA_", "extra": "ignore"}
+
+    @field_validator("github_app_id", mode="before")
+    @classmethod
+    def _app_id_is_a_positive_integer(cls, value: object) -> object:
+        """Digits only, no sign and no leading zero, and at most a 64-bit identifier; an empty
+        variable is an unset one. The message holds no value."""
+        if value is None or value == "":
+            return None
+        if isinstance(value, int) and not isinstance(value, bool):
+            text = str(value)
+        elif isinstance(value, str):
+            text = value
+        else:
+            raise ValueError("GORA_GITHUB_APP_ID must be a positive integer")
+        if not _APP_ID.fullmatch(text) or int(text) > MAX_APP_ID:
+            raise ValueError("GORA_GITHUB_APP_ID must be a positive integer")
+        return int(text)
 
     @field_validator("git")
     @classmethod

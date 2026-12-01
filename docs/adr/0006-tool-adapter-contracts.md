@@ -36,6 +36,7 @@ restored (correction)
 **Amended:** 2026-11-30 — the registry adapter writes the registry tag, check-then-act (L22, ADR-022)
 **Amended:** 2026-11-30 — gora summary calls the Sigstore adapter too
 **Amended:** 2026-12-01 — the push of GORA's verification summaries is built, by `actions/attest`
+**Amended:** 2026-12-01 — the GitHub writer's operations for the stage loop: a tree, a commit, a branch under `gora/`, a status, auto-merge, a close, and their reads
 
 ---
 
@@ -96,7 +97,21 @@ not an adapter call (ADR-022 section 10). The adapters below are amended accordi
 
 Operations: the reader's four, `repository_id`, `branch_head`, `tag_names` and `tag`, and the
 writer's six, `create_branch`, `commit_file`, `create_pull_request`, `get_pull_request_status`,
-`find_open_pull_request` and `create_tag`.
+`find_open_pull_request` and `create_tag`, and, for the stage loop (`gora reconcile`, ADR-023
+section 8), six writes and seven reads on the writer. The writes: `create_tree` and
+`create_commit`, through the Git Data API, since the Contents API can only write on top of a
+branch (the commit request names no author, committer or signature, so that GitHub attributes
+the commit to the App and signs it, and the answer says whether it did); `write_branch`, which
+creates a branch or moves it with `force` and only under `gora/`, any other name a `ValueError`
+before the request (L22); `post_status`, GORA's commit status, the context `gora`;
+`enable_auto_merge`, the one GraphQL call, `POST /graphql` through the same bounded request,
+squash, with the commit message it will merge with and the commit it is bound to
+(`expectedHeadOid`); and `close_pull_request`. The reads: `auto_merge`, the request read back,
+`branch_rules` (the rules that apply to a branch, an answer with a `Link` header refused),
+`closed_pull_request`, `commit_statuses`, `commit_tree`, `compare` and `file_at`. A GraphQL answer
+is an error when it holds `errors`, lacks `data`, or names anything other than what was asked.
+Each write is audited with an action that is a literal and no reads are; the adapter has no
+merge operation (L15), and enabling the host's auto-merge is not a merge.
 
 `create_tag(name, commit, message)` writes exactly the name, the commit and the message it is
 given: the order of tags (L10), the version, the message and the command's journal are

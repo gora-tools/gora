@@ -14,6 +14,7 @@
 **Amended:** 2026-11-15 — GORA's keys are held by a signer, and a token is made per operation (L22)
 **Amended:** 2026-11-15 — the project is `-p` or `GORA_PROJECT`, never a clone's (ADR-026, ADR-017)
 **Amended:** 2026-11-30 — the command summary reads a digest's verification summary (ADR-027)
+**Amended:** 2026-12-01 — `gora reconcile` runs the stage loop for the first stage; GORA's status is the context `gora`
 
 ---
 
@@ -67,6 +68,7 @@ Commands that write are named by their verb; commands that read are named by wha
 | `gora digest STAGE [ARTIFACT]` | The digest a stage holds, for a pipeline that deploys on merge (ADR-019 section 6) | nothing |
 | `gora register ARTIFACT --digest DIGEST` | The project's CI hands over a build: GORA verifies its evidence (ADR-018), computes the version and creates the rc tag (ADR-022 section 6); its verification summary is computed by `gora summary` and signed by `attest.yml` (ADR-027 section 7) | tags; the first stage's pull request |
 | `gora summary ARTIFACT --digest DIGEST` | The verification summary of a digest's evidence check, computed again (ADR-018 section 4, ADR-027 section 2): the predicate for the policy's attester to sign, or `present` when it signed one that records this result | nothing |
+| `gora reconcile [--head COMMIT] [--status-context CONTEXT]` | One run of the stage loop (section 8): for each artifact opens the promotion pull request into the first stage of the policy, keeps an open one on the head of `main`, posts GORA's status `gora` and enables the host's auto-merge, and, with `--head`, checks that the commit of `main` the pipeline pushed is a promotion GORA's trailers agree with. It acts in the first stage only; a later stage is `not-built`. The pipeline starts it on events and as the periodic reconciliation, never a person's request, and it lifts no hold: `gora promote` is a person's request, and a loop that called it on every run would break L24. A run for a status event acts only for a verification of a stage the policy names, never for `gora` | pull request, status, auto-merge |
 | `gora promote STAGE [ARTIFACT]` | Opens the promotion pull request into STAGE, or finds the open one; across the sign-off gate this is the sign-off pull request | pull request |
 | `gora reject ARTIFACT VERSION --reason TEXT` | Records a person's rejection (ADR-022 section 8; section 10) | pull request |
 | `gora rollback STAGE ARTIFACT --to VERSION --reason TEXT` | Rollback kind A (ADR-022 section 10): the artifact returns to VERSION, and the version it leaves is rejected (section 10) | pull request |
@@ -345,8 +347,8 @@ artifact from there, the same for every stage:
      pull request by members of the named groups, given by distinct people: one review counts
      toward one group.
 
-   GORA's required status turns green when its gate is met, and the host's auto-merge merges
-   the pull request. The required status is bound to GORA's identity as its only source (on
+   GORA's required status, the commit status with the context `gora`, turns green when its
+   gate is met, and the host's auto-merge merges the pull request. The required status is bound to GORA's identity as its only source (on
    GitHub, the required check's expected source app), so nobody else can turn it green. Nobody
    clicks merge after approving, and GORA still never merges (L15). The sign-off is the
    approval on the pull request across the sign-off gate (ADR-022 section 8). Approvals of a
@@ -422,7 +424,12 @@ since the health of an application is its state now and cannot be read again for
 **When the loop runs.** On every event that can move it (a registration, a merge, a status, a
 review), and as a periodic reconciliation: a re-check at a fixed interval, so a missed event
 delays the loop but never strands an artifact. The re-check never holds back or batches a
-candidate; it is not a schedule in the sense of L20. The loop is level-triggered: each run
+candidate; it is not a schedule in the sense of L20. A run is `gora reconcile`, which the
+pipeline starts on those events and as the re-check, with the commit of `main` it was pushed
+(`--head`) and the context of a status (`--status-context`); a run for a status acts only for
+the context of a verification of a stage that the policy names, `<stage>/<artifact>/<name>`,
+and never for `gora`, GORA's own status, which is posted with the token that starts workflows.
+The loop is level-triggered: each run
 computes what to do from Git and the code host alone and keeps no state of its own between
 runs. A wait for an approval is the open pull request on the host, not a wait inside GORA:
 each run completes in seconds and its output is pull requests, tags and statuses. The loop stays

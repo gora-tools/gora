@@ -23,11 +23,14 @@ from gora.adapters.code_hosts import (
     HOST_TOO_LONG,
     MAX_HOST,
     NO_HOST,
+    NO_PROMOTION_TOKEN,
     NO_TOKEN,
     NO_WRITE_TOKEN,
+    PROMOTION_HOSTS,
     TAG_WRITERS,
     check_repository,
     code_host,
+    promotion_host,
     tag_writer,
 )
 from gora.adapters.github import GitHubAdapter, GitHubReader
@@ -285,8 +288,74 @@ def test_every_host_with_an_adapter_has_a_writer_and_no_other_has() -> None:
     """``tag_writer`` checks the name with ``GRAMMARS`` and builds from ``TAG_WRITERS``: a host
     in one and not the other would be a ``KeyError`` or a writer built without its check."""
     assert list(TAG_WRITERS) == list(CODE_HOSTS) == list(GRAMMARS) == ["github.com"]
+    assert list(PROMOTION_HOSTS) == list(CODE_HOSTS)
     with pytest.raises(TypeError):
         TAG_WRITERS["gitlab.com"] = TAG_WRITERS["github.com"]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        PROMOTION_HOSTS["gitlab.com"] = PROMOTION_HOSTS["github.com"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize("repository", CHECKED)
+def test_promotion_host_refuses_what_check_repository_refuses_before_a_setting_is_read(
+    repository: str,
+) -> None:
+    requests = Requests()
+    with pytest.raises(ValueError) as checked:
+        check_repository(repository)
+
+    with pytest.raises(ValueError) as refused:
+        promotion_host(
+            repository,
+            cast("Settings", Untouched()),
+            audit=RecordingAudit(),
+            transport=mock_transport(requests),
+        )
+
+    assert str(refused.value) == str(checked.value)
+    assert requests.seen == []
+
+
+def test_promotion_host_with_an_empty_token_names_the_setting_and_asks_nothing() -> None:
+    requests = Requests()
+
+    with pytest.raises(ValueError) as refused:
+        promotion_host(
+            REPOSITORY, Settings(), audit=RecordingAudit(), transport=mock_transport(requests)
+        )
+
+    assert str(refused.value) == NO_PROMOTION_TOKEN and "GORA_GITHUB_TOKEN" in NO_PROMOTION_TOKEN
+    assert requests.seen == []
+
+
+def test_promotion_host_for_github_is_the_adapter_with_the_token_and_the_audit_it_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Building it asks nothing; a read carries the token of the settings, to the repository
+    named, and a write's event goes to the audit logger the caller gave."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        if request.method == "GET":
+            return httpx2.Response(200, json=[])  # no rule, no branch
+        body = json.loads(request.content)
+        return httpx2.Response(
+            201, json={"ref": body["ref"], "object": {"type": "commit", "sha": body["sha"]}}
+        )
+
+    audit = RecordingAudit()
+    host = promotion_host(
+        REPOSITORY, settings_with_token(monkeypatch), audit=audit, transport=mock_transport(handler)
+    )
+
+    assert seen == []  # building it asks nothing
+    assert isinstance(host, GitHubAdapter)
+    assert host.branch_rules("main").merge_queue is False
+    assert audit.actions == []  # a read leaves no event
+    assert host.write_branch("gora/promote/dev/gora", "1f" * 20) == "created"
+    assert audit.actions == ["github.write_branch"]
+    assert {request.headers["authorization"] for request in seen} == {f"Bearer {SENTINEL}"}
+    assert all(r.url.path.startswith("/repos/gora-tools/gora-fixtures/") for r in seen)
 
 
 @pytest.mark.parametrize("repository", CHECKED)

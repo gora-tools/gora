@@ -13,6 +13,8 @@ statement and certificate for the attester's signers and refuses any other
 (``tests/registration_fakes.py``). The suite is offline (TESTING rule 6).
 """
 
+import base64
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from gora.adapters.git import GitRepository
 from gora.adapters.sigstore import Signed
 from gora.domain.evidence import attestations, summary
 from gora.domain.evidence import certificate as cert
@@ -30,10 +33,11 @@ from gora.domain.evidence.provenance import (
     BuildLevel,
     EvidenceError,
 )
+from gora.domain.release.identifiers import DIGEST as DIGEST_GRAMMAR
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
 from gora.services import summary as service
 from gora.services.evidence import IS_MISSING
-from gora.services.registration import NOT_DECLARED, RegistrationError
+from gora.services.registration import NOT_DECLARED, RegistrationError, declared_at
 from gora.services.summary import (
     GITHUB_ATTESTER,
     KEY_ATTESTER,
@@ -452,6 +456,56 @@ def test_a_right_summary_of_the_attester_is_present_with_no_predicate(
     assert (found.outcome, found.predicate, found.level) == ("present", None, BuildLevel.L3)
     assert [bundle for bundle, _ in verifier.asked] == [b"a builder's bundle", SUMMARY_BUNDLE]
     assert {ids for _, ids in verifier.asked} == {(ATTESTER.identity,)}
+
+
+def checked(history: History, verifier: Any, attached: list[bytes]) -> service.Checked:
+    """The evidence check as the stage loop calls it, on the release files already loaded."""
+    c = history.c
+    return service.check_evidence(
+        project=PROJECT,
+        artifact="api",
+        digest=DIGEST,
+        head=c[7],
+        found_at=declared_at(
+            GitRepository(history.root, git=GIT), c[7], project=PROJECT, artifact="api"
+        ),
+        host=FakeHost(c[7], repository_id=REPOSITORY_ID),
+        registry=Images(FakeRegistry({DIGEST: index_bytes(c[3])}, {DIGEST: attached})),
+        verifier=verifier,
+        clock=lambda: NOW,
+    )
+
+
+def test_the_pointer_to_a_summary_is_the_sha256_of_its_decoded_dsse_payload(
+    history: History, evidence: StubEvidence
+) -> None:
+    """ADR-026 section 6: the same value whichever store a bundle comes from, since a whole
+    bundle may be serialised differently by each. A digest taken over the base64 text of the
+    payload is another value, and is not the pointer."""
+    c = history.c
+    payload = summary_statement(DIGEST, right(history, c[7]))
+    envelope = {
+        "payloadType": "application/vnd.in-toto+json",
+        "payload": base64.b64encode(payload).decode(),
+    }
+    decoded = base64.b64decode(envelope["payload"])
+    verifier = AttesterVerifier(ATTESTER, {SUMMARY_BUNDLE: signed(right(history, c[7]))})
+
+    found = checked(history, verifier, [SUMMARY_BUNDLE])
+
+    assert found.summary.outcome == "present"
+    assert found.vsa == "sha256:" + hashlib.sha256(decoded).hexdigest()
+    assert found.vsa == service.vsa_digest(decoded)
+    assert found.vsa != service.vsa_digest(envelope["payload"].encode())
+    assert DIGEST_GRAMMAR.is_valid(found.vsa)
+    assert found.policy_digest == policy_digest_at(history, c[7])
+    assert found.image == IMAGE
+
+
+def test_a_digest_with_no_summary_has_no_pointer(history: History, evidence: StubEvidence) -> None:
+    found = checked(history, AttesterVerifier(ATTESTER, {}), [])
+
+    assert (found.summary.outcome, found.vsa) == ("attest", None)
 
 
 def test_a_right_predicate_of_another_identity_is_not_present(

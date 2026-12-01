@@ -14,6 +14,7 @@
 **Amended:** 2026-11-28 — `gora changes --head`: candidate.yml gives the pushed commit as the head
 **Amended:** 2026-11-29 — the refusal of a builder's source ref other than `main` is built in the evidence check
 **Amended:** 2026-11-30 — registration runs that check and writes the rc tag
+**Amended:** 2026-12-01 — `evidence.vsa` is the SHA-256 of the VSA's DSSE payload
 
 ---
 
@@ -377,6 +378,13 @@ writtenBy: 0.3.0
   in. Every StageState has it: GORA writes an entry only after a check, and every write into a
   stage checks, a rollback included, since a rollback is a forward promotion (L18, ADR-018
   section 4).
+- **`evidence.vsa`**, the VSA's digest, is the SHA-256 of its DSSE payload, the in-toto statement:
+  the same value whether the VSA is read from the registry, from GitHub's attestation store or
+  from the transparency log (a `dsse` entry records the payload's hash), where a whole bundle may
+  be serialized differently by each store. The hash is taken over the payload's decoded bytes,
+  never over its base64 text, and written `sha256:` and 64 lower-case hex digits. The pointer
+  finds a VSA; it is not trusted by itself: a reader still verifies the VSA's signature against
+  the policy's attester's identity, as `gora summary` does.
 - **`writtenBy`** is the GORA version that wrote the file, so an older GORA can say which
   version it needs (section 12).
 - **The content of an entry is its `spec`.** An entry is unchanged while its content is,
