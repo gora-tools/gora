@@ -35,6 +35,7 @@ restored (correction)
 **Amended:** 2026-11-30 — a registry read is retried on a transient failure, within the deadline
 **Amended:** 2026-11-30 — the registry adapter writes the registry tag, check-then-act (L22, ADR-022)
 **Amended:** 2026-11-30 — gora summary calls the Sigstore adapter too
+**Amended:** 2026-12-01 — the push of GORA's verification summaries is built, by `actions/attest`
 
 ---
 
@@ -745,9 +746,10 @@ Reads a digest of an image and the Sigstore bundles attached to it, on GHCR, for
 check of registration and of `gora summary` (ADR-018 sections 2 to 4), and writes the registry tag of a candidate on
 its digest (ADR-018 section 7, ADR-024 section 2). Built: the two reads below, through the port
 `Registry`, and the write `tag`, through the port `RegistryTagger` (`gora.services.registry`,
-`GhcrTagger`). Decided, not built (release-model section 13): GORA's verification summaries
-attached to a digest (ADR-027 section 2), a registry other than GHCR, and a credential for a
-private package.
+`GhcrTagger`). The push of GORA's verification summaries to a digest (ADR-027 section 2) is
+built too, and by no adapter of GORA: `actions/attest` makes it in `.github/workflows/attest.yml`,
+behind the same fallback tag (release-model section 13). Decided, not built: a registry other
+than GHCR, and a credential for a private package.
 
 Operations: `manifest(digest)`, the bytes of the image index or image manifest at that digest,
 `bundles(digest)`, the bytes of each Sigstore bundle attached to it, and `tag(digest, tag)`, the

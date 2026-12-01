@@ -7,7 +7,8 @@ the predicate GORA's attester signs, from nothing its caller hands it but the ar
 digest, and answers either outcome ``attest`` with that predicate, or ``present`` when a summary
 the policy's attester signed already records this result. Signing and pushing the summary is the
 attester's, the reusable workflow ``attest.yml`` (ADR-027 sections 7 and 8), which runs a GORA
-image by digest and signs only what GORA computes itself; it is decided, not built.
+image by digest, signs only what GORA computes itself, pushes it to the digest, and asks this
+command again, which must answer ``present``.
 
 Built for ``S == R`` as ``gora register`` is, and sequenced as it is, through its own steps
 (``gora.services.registration``), never a copy of them:

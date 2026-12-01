@@ -46,7 +46,8 @@ PERMISSIONS = {
     "assemble": WRITES,
     "verify": {"contents": "read", "packages": "read"},
 }
-# The only scopes any job of these files may write: the registry and the OIDC token.
+# The only scopes any job of build.yml, and the job that calls it, may write: the registry and the
+# OIDC token.
 MAY_WRITE = frozenset({"packages", "id-token"})
 TIMEOUTS = {"guard": 5, "build": 30, "assemble": 15, "verify": 15}
 CALLER_IF = (
@@ -250,7 +251,8 @@ def jobs_problems(p: Parsed) -> list[str]:
 
 def permission_problems(p: Parsed) -> list[str]:
     """Nothing by default, the guard none, each job exactly what it asks for, the caller's
-    ceiling the same, and no `write` anywhere but the registry and the OIDC token."""
+    ceiling the same, and no `write` in build.yml or in the caller's `build` but the registry and
+    the OIDC token."""
     bad = []
     jobs = _jobs(p.build)
     if p.build.get("permissions") != {}:
@@ -263,8 +265,10 @@ def permission_problems(p: Parsed) -> list[str]:
     caller = _jobs(p.candidate).get("build", {})
     if caller.get("permissions") != WRITES:
         bad.append(f"permissions: the caller's build holds {caller.get('permissions')!r}")
-    for label, document in (("build.yml", p.build), ("candidate.yml", p.candidate)):
-        for path, value in _walk(document):
+    # In candidate.yml the job `build` alone: the job `attest`, a call of attest.yml, holds
+    # `attestations: write`, which is outside MAY_WRITE, and is held by test_attest_workflow.py.
+    for label, node in (("build.yml", p.build), ("candidate.yml's build", caller)):
+        for path, value in _walk(node):
             if path and path[-1] == "permissions" and isinstance(value, dict):
                 bad += [
                     f"permissions: {label} writes {scope}"
@@ -707,13 +711,13 @@ def test_the_build_workflow_holds_its_shape() -> None:
 
 def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     """A check that finds nothing is a gate that cannot fail: each thing is there, and the
-    reading of it reads it. The caller has four jobs: the guard, `changes`, `build` and
-    `register`, of which this file holds the call."""
+    reading of it reads it. The caller has five jobs: the guard, `changes`, `build`, `register`
+    and `attest`, of which this file holds the call of build.yml."""
     files = _real()
     parsed = parse(files)
     assert parsed.build["name"] == "Build"
     assert set(_jobs(parsed.build)) == set(JOBS)
-    assert set(_jobs(parsed.candidate)) == {"guard", "changes", "build", "register"}
+    assert set(_jobs(parsed.candidate)) == {"guard", "changes", "build", "register", "attest"}
     steps = _build_steps(parsed)
     for match in (
         _uses("./.github/actions/build-image"),

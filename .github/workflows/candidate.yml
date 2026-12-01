@@ -10,9 +10,13 @@ name: Candidate
 # digest the build made, as the same App, with a token of its own that can create a tag in this
 # repository: GORA writes the candidate's rc tag on the pushed commit, with its message, then
 # the registry tag of its version on the digest, with the run's own token (ADR-022 section 14),
-# and shows the outcome, or the refusal. A person may start the workflow from main with
-# workflow_dispatch, which asks and builds and registers nothing; a pull request never does,
-# since a pull request holds no secret and must never reach the environment `gora`.
+# and shows the outcome, or the refusal. After the registration, the job `attest` calls attest.yml
+# for the same digest, and GORA's verification summary of it is signed and pushed there, as the
+# attester the policy names: the job holds no App token and no secret, and the environment
+# `gora-attest` of the called job holds none either (ADR-027 sections 7 and 8). A person may start
+# the workflow from main with workflow_dispatch, which asks and builds and registers nothing; a
+# pull request never does, since a pull request holds no secret and must never reach the
+# environment `gora`.
 #
 # Why a job of this caller and not of build.yml: build.yml is the reusable workflow a project
 # calls and the builder identity release-policy.yaml names, and the App's key must stay out of
@@ -48,7 +52,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Nothing by default; the jobs `changes`, build and `register` ask for what they need.
+# Nothing by default; the jobs `changes`, build, `register` and `attest` ask for what they need.
 permissions: {}
 
 jobs:
@@ -305,3 +309,25 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
+
+  # GORA's verification summary of the candidate `register` registered: a call of attest.yml, the
+  # attester `gora-attest` of the policy, which runs `gora summary` from a GORA image by digest,
+  # signs the predicate it prints, pushes it to the digest and reads it back as `present`. The
+  # job holds no App token, no secret and no environment: the called job has its own environment,
+  # and a called workflow holds no more than its caller grants, so the permissions are exactly the
+  # four of that job. The job `register` is the one before it, so a registration that was refused
+  # is no `attest`, and a skipped `build` skips it too, as it skips `register`. A job that calls a
+  # reusable workflow takes no timeout-minutes: the job of attest.yml carries the limit and the
+  # group of its digest. tests/unit/test_attest_workflow.py holds this job and that file.
+  attest:
+    name: attest
+    needs: [build, register]
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/attest.yml
+    with:
+      digest: ${{ needs.build.outputs.index }}
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write

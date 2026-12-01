@@ -17,6 +17,7 @@
 **Amended:** 2026-11-27 — GHCR keeps the bundles behind the referrers fallback tag (ADR-006)
 **Amended:** 2026-11-30 — section 7: a registry tag is a pointer, written check-then-act, never moved
 **Amended:** 2026-11-30 — a summary of an attester is left out of the evidence set
+**Amended:** 2026-12-01 — section 4: the summary is signed as the attester and sits behind the fallback tag
 
 ---
 
@@ -243,10 +244,12 @@ first stage receives the newest registered candidate" is replaced: the first sta
 registered candidates in its own order. The final promotion is the promotion into `prod`.
 
 Each verification produces a **SLSA Verification Summary Attestation (VSA,
-`https://slsa.dev/verification_summary/v1`)**, signed with GORA's own OIDC identity and
-attached to the digest as an OCI referrer. The VSA names the verifier, the resource, the policy
-(URI and digest), the result and the verified SLSA level. The manifest records only a pointer:
-VSA digest, policy digest, result, time. The manifest stays the contract; the VSA is the
+`https://slsa.dev/verification_summary/v1`)**, signed with GORA's attester identity (ADR-027
+section 7) and attached to the digest as an OCI referrer, and,
+where the registry serves no referrers API, as GHCR does not, behind the referrers fallback
+tag `sha256-<digest>`, where cosign's bundles are. The VSA names the verifier, the resource, the
+policy (URI and digest), the result and the verified SLSA level. The manifest records only a
+pointer: VSA digest, policy digest, result, time. The manifest stays the contract; the VSA is the
 portable evidence a CD system or an admission controller (Sigstore policy-controller, Kyverno)
 can check without trusting GORA's file.
 

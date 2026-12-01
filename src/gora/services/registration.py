@@ -12,8 +12,8 @@ version with no prefix, on the digest, through the port ``RegistryTagger``
 (``gora.services.registry``), and answers ``registered``. The git tag and the digest are the
 source of truth, and a registry tag is a pointer that GORA writes check-then-act and never
 moves (ADR-024 section 2). GORA's verification summary of the evidence check is computed by
-``gora summary`` (``gora.services.summary``), not here; decided, not built: its signature by
-``attest.yml`` (ADR-018 section 7, ADR-027 sections 2 and 7), and the Slack post (ADR-015). The
+``gora summary`` (``gora.services.summary``), not here; ``attest.yml`` signs and pushes it
+(ADR-018 section 7, ADR-027 sections 2 and 7). Decided, not built: the Slack post (ADR-015). The
 evidence check is given the policy's attesters that are Sigstore identities of the public
 instance, so a summary of theirs on the digest is left out of the set. The journal is the
 caller's: the CLI attaches it before anything is read (ADR-017, failure policy rule 1).

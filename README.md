@@ -59,7 +59,7 @@ not from a default location. A secret is set by whoever starts the process, neve
 | --- | --- | --- |
 | `GORA_GITHUB_ORG` | GitHub organisation (declared; no command reads it yet) | `gora-tools` |
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
-| `GORA_GITHUB_TOKEN` | An installation token of a GitHub App (`ghs_`), in CI GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub (`gora changes`, `gora register`, `gora summary`), and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one; a token of a user account is refused; a secret, never printed | unset |
+| `GORA_GITHUB_TOKEN` | An installation token (`ghs_`). In CI, for `gora changes` and `gora register`, GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one. For `gora summary`, in the job of `attest.yml`, the run's `GITHUB_TOKEN` with `contents: read`, for its read. A token of a user account is refused; a secret, never printed | unset |
 | `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
 | `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (no command posts one yet) | `false` |
 | `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (no command reads it yet) | unset |
@@ -78,12 +78,15 @@ current directory, never searched for and never fetched into. The token is an in
 `.github/workflows/candidate.yml`, each for its own command: `changes` on every push to `main`,
 narrowed to read, and `register` on each push that is a candidate of `gora`, for `gora` alone
 with `contents: write` and `metadata: read`, so that `gora register` can create the rc tag
-(ADR-022 section 14, ADR-023 section 11); GORA refuses a token of a user account and reads no
-`GITHUB_TOKEN`.
+(ADR-022 section 14, ADR-023 section 11); `gora summary` runs in CI in the one job of
+`.github/workflows/attest.yml`, the attester's, whose token is the run's own `GITHUB_TOKEN` with
+`contents: read`, set as `GORA_GITHUB_TOKEN` in the env of the steps that run it (ADR-022
+section 14). GORA refuses a token of a user account and reads no `GITHUB_TOKEN` by that name.
 Any installation token passes, the `GITHUB_TOKEN` of Actions included when it is set as
 `GORA_GITHUB_TOKEN`: GORA does not tell its App's token from another (ADR-022 section 14). What
 holds the boundary is where the token comes from: in `candidate.yml` it is the output of the step
-that makes the App's token, in each of the two jobs, and tests of the file hold that. A token
+that makes the App's token, in each of the two jobs, and in `attest.yml` it is `${{ github.token }}`,
+and tests of the two files hold that. A token
 exists only in CI, so the jobs run only on `main`, `changes` on every push since the merge of
 #184. In a workflow the project is a literal, `GORA_PROJECT: github.com/<owner>/<name>`:
 `${{ github.repository }}` has no host and keeps the host's case.

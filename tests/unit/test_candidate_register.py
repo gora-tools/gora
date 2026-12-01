@@ -35,7 +35,6 @@ from tests.unit.test_candidate import (
     EXPECTED_INPUTS,
     OTHER_PIN,
     PROJECT,
-    REGISTER_JOB,
     REPINNED,
     SETTING,
     TOKEN_ACTION,
@@ -50,6 +49,7 @@ from tests.unit.test_candidate import (
     _places,
     _runs,
     _scripts,
+    _split_register,
     _steps,
     _strings,
     _the_one,
@@ -413,20 +413,26 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
 
 def _in_job(old: str, new: str) -> Callable[[str], str]:
     """A change of the text of the job `register` alone, where the anchor is there once: the job
-    repeats the anchors of the jobs before it."""
+    repeats the anchors of the jobs before it, and the job `attest` after it is outside it."""
 
     def defect(text: str) -> str:
-        before, opens, job = text.partition(REGISTER_JOB)
-        assert opens, "the workflow has no job register"
+        before, job, after = _split_register(text)
         assert job.count(old) == 1, f"{old!r} is not in the job register exactly once"
-        return before + opens + job.replace(old, new)
+        return before + job.replace(old, new) + after
 
     return defect
 
 
 def _append(step: str) -> Callable[[str], str]:
-    """A step at the end of the file, which is the end of the job `register`."""
-    return lambda text: text + step
+    """A step at the end of the job `register`, which is not the end of the file: the job `attest`
+    follows it."""
+
+    def defect(text: str) -> str:
+        before, job, after = _split_register(text)
+        assert after, "the workflow has no job after the job register"
+        return before + job + step + after
+
+    return defect
 
 
 SYNC_STEP = "      - name: Install the locked environment\n        run: make sync-run\n"
@@ -451,11 +457,10 @@ def _sync_after_the_command(text: str) -> str:
 
 def _not_the_apps_action(text: str) -> str:
     """The token step runs another action: found by its form, never by a pin of this test."""
-    before, opens, job = text.partition(REGISTER_JOB)
-    assert opens
+    before, job, after = _split_register(text)
     found = TOKEN_PIN.findall(job)
     assert len(found) == 1, "the token action is not pinned in the job register exactly once"
-    return before + opens + job.replace(found[0], OTHER_ACTION)
+    return before + job.replace(found[0], OTHER_ACTION) + after
 
 
 # (id, the defect as a change of the real text, the checks that find it, in order)

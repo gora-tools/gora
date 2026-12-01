@@ -1,0 +1,230 @@
+name: Attest
+
+# Gate-defining file (ADR-0016 rule 7). The reusable workflow that signs GORA's verification
+# summary of a candidate: the attester `gora-attest` of release-policy.yaml, whose identity, the
+# job_workflow_ref of its runs, is `attest.yml@refs/heads/main` (ADR-027 sections 7 and 8, ADR-018
+# section 4). candidate.yml calls it, in the job `attest`, once `register` has registered the digest
+# `build` made; nothing else does.
+#
+# What a run makes: its one job, in the environment `gora-attest` (deployment branches `main`
+# only, no secret, no variable), runs `gora summary` from a GORA image by digest, which checks the
+# evidence of the digest again and prints the predicate of the SLSA verification summary, or
+# `present` when the attester has already signed this result. For the predicate, actions/attest
+# signs it keyless on the public Sigstore instance, as this workflow's own identity, and pushes the
+# bundle to the digest: GHCR serves no referrers API, so the bundle lands behind the fallback tag
+# `sha256-<digest>`, where cosign's bundles are. Last, `gora summary` is asked again and must answer
+# `present`: the end-to-end proof on every run, that the summary is found on the digest, signed by
+# exactly the attester's identity and binding, and that the evidence check still passes with it in
+# the fallback index. A re-run on a digest that carries the summary answers `present` at the first
+# question, signs nothing and passes.
+#
+# Why the image is named by digest here, and not by what `prod` holds: until `prod` holds a version
+# of GORA, the pipeline runs the digest its workflow names (ADR-024 section 9). It is the image of
+# `v0.4.0-rc`, the first candidate whose image has `gora summary`; a pull request moves it, and
+# the pull request is a change of this gate file. The workflow signs only what GORA computes: the
+# artifact is `gora`, the project `github.com/gora-tools/gora` and the head the commit that ran it,
+# literals and the run's own context, never values of the caller (ADR-027 section 7).
+#
+# What each token reaches: the token passed to `gora summary` for its read of the code host is the
+# job's `GITHUB_TOKEN`, with `contents: read`. The job's `packages: write`, for the push, and
+# `attestations: write`, for the attestation, reach every step through `github.token`, the default
+# `token` input of its actions, as candidate.yml's header says of `register`: the login to GHCR is
+# the run's own token, which actions/attest pushes with, and the action takes its `github-token`
+# from the job. The token reaches the container by name, never on a command line. The App's key
+# stays out of this job, as it stays out of build.yml: the environment holds no secret, and the
+# signing identity is the job's OIDC token, which is no token to read or to keep.
+#
+# Nothing of the checkout runs. The checkout is the release files and the history as data, mounted
+# read-only into the container as its working directory: no script, no `make`, no `uv`, no local
+# action. tests/unit/test_attest_workflow.py holds this file's shape; it cannot run in a pull
+# request, which is neither a push nor main and holds no OIDC identity of an attester, and its first
+# live run is the first candidate registered after the push that merges it.
+
+on:
+  workflow_call:
+    inputs:
+      digest:
+        description: The digest of the candidate's image index, sha256 and 64 lowercase hex digits.
+        type: string
+        required: true
+
+# Nothing by default; the one job asks for what it needs.
+permissions: {}
+
+env:
+  # The image of v0.4.0-rc, registered on 06c4da3 (the merge of #218) by run 46577588078.
+  IMAGE: ghcr.io/gora-tools/gora@sha256:8e219ccff14ae1cef18ae0c4fdc14497ad81f3e7b6e0d41dafa2ac4316d2c950
+
+jobs:
+  # One group for each digest: a newer candidate never drops an older one's pending job, and two
+  # runs on one digest (a re-run) never run at once, since each digest has its own fallback index.
+  attest:
+    name: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: gora-attest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: attest-gora-${{ inputs.digest }}
+      cancel-in-progress: false
+    steps:
+      # Before anything else, from the three values of the run alone: in a called workflow the ref
+      # and the event are the caller's. The digest reaches the script through env, and is a
+      # digest or nothing: the hex is spelled out, whatever the locale makes of a range.
+      - name: Refuse any run but a push to main of a digest
+        id: guard
+        shell: bash
+        env:
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::${GITHUB_REF:-(no ref)} is not refs/heads/main." \
+              "GORA's attester signs on main and nowhere else."
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME:-}" != "push" ]; then
+            echo "::error::${GITHUB_EVENT_NAME:-(no event)} is not a push." \
+              "GORA's attester signs the summary of a candidate registered on a push to main."
+            exit 1
+          fi
+          if ! [[ "${DIGEST:-}" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
+            echo "::error::the digest input is not sha256: and 64 lowercase hex digits."
+            exit 1
+          fi
+          echo "attesting the digest of the commit pushed to ${GITHUB_REF}"
+
+      # The whole history, as the Git adapter reads it: no shallow clone, no filter, and no
+      # credential left in the clone. It is data, and nothing in it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The credentials Docker keeps, which actions/attest pushes the bundle with.
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # GORA computes the summary: the image by digest, read-only, with the checkout mounted
+      # read-only as its working directory. GORA_PROJECT is a literal, as in candidate.yml, and
+      # both settings reach the container by name, so the token is on no command line. The
+      # container's standard error goes to the log, and a non-zero exit fails the step with the
+      # command's own status. For `attest` the predicate is written to a file for the action.
+      - name: Compute the summary of the digest
+        id: compute
+        shell: bash
+        env:
+          GORA_PROJECT: github.com/gora-tools/gora
+          GORA_GITHUB_TOKEN: ${{ github.token }}
+          DIGEST: ${{ inputs.digest }}
+          PREDICATE: ${{ runner.temp }}/predicate.json
+        run: |
+          errors="$RUNNER_TEMP/summary.err"
+          status=0
+          body=$(docker run --rm --read-only \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/work,readonly" \
+            --workdir /work \
+            -e GORA_PROJECT -e GORA_GITHUB_TOKEN \
+            "$IMAGE" summary gora --digest "$DIGEST" --head "$GITHUB_SHA" --output json 2>"$errors") || status=$?
+          cat "$errors" >&2
+          if [ "$status" -ne 0 ]; then
+            echo "::error::gora summary exited with status ${status}: nothing is signed."
+            exit "$status"
+          fi
+          echo "$body"
+          outcome=$(jq -r .outcome <<<"$body")
+          case "$outcome" in
+            attest)
+              jq -c .predicate <<<"$body" > "$PREDICATE"
+              ;;
+            present)
+              ;;
+            *)
+              echo "::error::gora summary answered ${outcome}, not attest or present."
+              exit 1
+              ;;
+          esac
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+
+      # The one signature and the one push, only for a result no summary of the attester records.
+      # No `github-token` input: the job's own token, which holds `attestations: write` and
+      # `packages: write`. No storage record: the summary needs none, and the job's permissions
+      # are the four it asks for and no more.
+      - name: Sign the summary and push it to the digest
+        id: attest
+        if: steps.compute.outputs.outcome == 'attest'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/gora-tools/gora
+          subject-digest: ${{ inputs.digest }}
+          predicate-type: https://slsa.dev/verification_summary/v1
+          predicate-path: ${{ runner.temp }}/predicate.json
+          push-to-registry: true
+          create-storage-record: false
+
+      # Asks again, as the step above did, and is red unless the answer is `present`. Right after
+      # the push GHCR may still answer the fallback index without the new entry, a stale `200`
+      # that the adapter's retry of timeouts, 502, 503 and 504 does not cover, so the first reading
+      # may answer `attest`: it reads at most three times, about 10 seconds apart, and is red only
+      # after the third. Each attempt only reads, so repeating it is safe. A non-zero exit of
+      # `gora summary` is red at once and never retried.
+      - name: Read the summary back from the digest
+        id: readback
+        shell: bash
+        env:
+          GORA_PROJECT: github.com/gora-tools/gora
+          GORA_GITHUB_TOKEN: ${{ github.token }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          errors="$RUNNER_TEMP/readback.err"
+          for attempt in 1 2 3; do
+            status=0
+            body=$(docker run --rm --read-only \
+              --mount "type=bind,source=${GITHUB_WORKSPACE},target=/work,readonly" \
+              --workdir /work \
+              -e GORA_PROJECT -e GORA_GITHUB_TOKEN \
+              "$IMAGE" summary gora --digest "$DIGEST" --head "$GITHUB_SHA" --output json 2>"$errors") || status=$?
+            cat "$errors" >&2
+            if [ "$status" -ne 0 ]; then
+              echo "::error::gora summary exited with status ${status} on the read back."
+              exit "$status"
+            fi
+            outcome=$(jq -r .outcome <<<"$body")
+            if [ "$outcome" = "present" ]; then
+              echo "attempt ${attempt} of 3: the summary is present on ${DIGEST}"
+              exit 0
+            fi
+            echo "attempt ${attempt} of 3: the answer is ${outcome}, not present"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 10
+            fi
+          done
+          echo "::error::the summary is not read back as present after 3 attempts."
+          exit 1
+
+      # The digest, what the computation answered and, when the action ran, where the attestation
+      # is. After a failed computation too, which has no answer to show.
+      - name: Show what was attested
+        if: always() && steps.compute.outcome != 'skipped'
+        shell: bash
+        env:
+          DIGEST: ${{ inputs.digest }}
+          OUTCOME: ${{ steps.compute.outputs.outcome }}
+          ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
+        run: |
+          {
+            echo "### Verification summary of gora"
+            echo
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Outcome of the computation: \`${OUTCOME:-none}\`"
+            if [ -n "${ATTESTATION_URL:-}" ]; then
+              echo "- Attestation: ${ATTESTATION_URL}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

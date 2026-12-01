@@ -26,6 +26,7 @@ step's, not built (correction)
 **Amended:** 2026-11-26 — the pipeline step is the job `changes` of `candidate.yml` (correction)
 **Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
 **Amended:** 2026-11-30 — a registry write is the pipeline token's, from `main` only (L22)
+**Amended:** 2026-12-01 — the attester's job reads and pushes with the run's own token
 
 ---
 
@@ -473,7 +474,8 @@ no version back for a newer one. There is no `dependsOn` group (ADR-025 section 
 ### 14. GORA's identity on GitHub
 
 GORA acts on GitHub repositories (branches, tags, pull requests, statuses, auto-merge) as its own
-**GitHub App**, never with `GITHUB_TOKEN` and never with a person's token.
+**GitHub App**, never with a person's token, and with `GITHUB_TOKEN` only for the registry writes
+and the attester's read below.
 
 - A tag pushed with `GITHUB_TOKEN` starts no workflow, and a pull request opened with it starts
   its workflows only in an approval-required state, so an `auto` gate could not pass without a
@@ -486,14 +488,24 @@ GORA acts on GitHub repositories (branches, tags, pull requests, statuses, auto-
   (ADR-019 section 1) the App is also installed on the project repositories, where the version
   tags go.
 - A registry write — the registry tag of section 6, and the push of GORA's verification
-  summaries when it is built — is made with the pipeline token of the release repository (on
-  GitHub, `GITHUB_TOKEN` with `packages: write`), in a job that runs from `main` only, for that
-  one operation; never with a person's token. A registry write starts nothing GORA depends on.
-  GHCR takes no installation token of a custom GitHub App, and a classic personal access token
-  is a person's (GitHub's documentation, measured 2026-11-30). The job `register` of
+  summary, which the job of `.github/workflows/attest.yml` makes with `actions/attest` — is made
+  with the pipeline token of the release repository (on GitHub, `GITHUB_TOKEN` with
+  `packages: write`), in a job that runs from `main` only, for that one operation; never with a
+  person's token. A registry write starts nothing GORA depends on. GHCR takes no installation
+  token of a custom GitHub App, and a classic personal access token is a person's (GitHub's
+  documentation, measured 2026-11-30). The job `register` of
   `.github/workflows/candidate.yml` makes the registry tag with it, as `GORA_REGISTRY_TOKEN`
   in the env of the step that runs `gora register` alone, and a write refuses a token that is
   not an installation token (ADR-006, the Registry Adapter).
+- The attester's job reads the release repository and pushes GORA's verification summary with
+  the run's own token (maintainer, 2026-11-30): `GITHUB_TOKEN` with `contents: read` for the
+  read of `gora summary` (as `GORA_GITHUB_TOKEN`) and `packages: write` for the push, in the job
+  of `attest.yml` in the environment `gora-attest`, which runs on `main` only and holds no
+  secret. The App's key stays out of the attester's job, as it stays out of `build.yml`'s, and
+  the attester's signing identity is the job's OIDC token, not a token anyone holds. The job's
+  permissions are exactly `contents: read`, `packages: write`, `id-token: write` and
+  `attestations: write`. The amendment of 2026-11-15 below, which makes GORA's reads in the
+  pipeline the App's, holds for every job but this one.
 - Another platform (Bitbucket) follows the same principle with its own mechanism, decided with
   its connector.
 - This replaces the deferral in ADR-013 "Auth".
