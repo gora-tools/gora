@@ -1,17 +1,21 @@
-"""Fakes for the registration tests: the code host, the registry, the verifier, the tag writer,
-the registry tagger and the audit logger, and a stand-in for the evidence check
-(``gora.services.registration``, ``gora register``).
+"""Fakes for the registration and summary tests: the code host, the registry, the verifiers, the
+tag writer, the registry tagger and the audit logger, and a stand-in for the evidence check
+(``gora.services.registration``, ``gora register``, ``gora.services.summary``, ``gora summary``).
 
 The host answers from a table and records every question; the registry serves documents by
-digest and records every read; the verifier refuses every bundle and records each one it was
-asked; the writer keeps the tags it holds, records every tag it is asked to write and answers as
-the GitHub writer does; the tagger does the same for registry tags, as the GHCR tagger does; the
+digest and records every read; the refusing verifier refuses every bundle and records each one
+it was asked; the attester's verifier answers a given statement and certificate for a summary's
+bundle when the attester is among the signers, since no real signed summary exists, with the
+statement and certificate made by ``summary_statement`` and ``attester_certificate``; the writer
+keeps the tags it holds, records every tag it is asked to write and answers as the GitHub writer
+does; the tagger does the same for registry tags, as the GHCR tagger does; the
 audit logger keeps every event it records. ``StubEvidence`` replaces
 ``verify_candidate`` where a test is about what registration does with a verified candidate and
 not about the evidence, which ``tests/unit/test_evidence.py`` and the end-to-end test of
 ``tests/integration/test_register.py`` hold on the real bundles.
 """
 
+import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
@@ -22,6 +26,7 @@ from gora.adapters.github import TagExistsError
 from gora.adapters.github.adapter import TAG_EXISTS
 from gora.adapters.sigstore import Signed, SigstoreError
 from gora.audit.logger import AuditLogger
+from gora.domain.evidence.certificate import Certificate
 from gora.domain.evidence.index import INDEX_MEDIA_TYPE, REVISION
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.release.tags import Tag
@@ -149,6 +154,71 @@ class RefusingVerifier:
     def verify(self, bundle: bytes, *, signers: Sequence[IdentitySigner]) -> Signed:
         self.asked.append(bundle)
         raise SigstoreError("the bundle does not verify")
+
+
+class AttesterVerifier:
+    """A verifier for the attester's bundles, for which no real signed summary exists.
+
+    Each bundle of ``summaries`` verifies, against signers among which is ``attester``, as the
+    ``Signed`` it maps to, and is a ``SigstoreError`` against any other signers; every other
+    bundle goes to ``inner``, or is a ``SigstoreError`` without one. No signer at all is a
+    ``ValueError``, as it is for ``SigstoreVerifier``. Each question is recorded.
+    """
+
+    def __init__(
+        self,
+        attester: IdentitySigner,
+        summaries: Mapping[bytes, Signed],
+        inner: Any = None,
+    ) -> None:
+        self.attester = attester
+        self.summaries = dict(summaries)
+        self.inner = inner
+        self.asked: list[tuple[bytes, tuple[str, ...]]] = []
+
+    def verify(self, bundle: bytes, *, signers: Sequence[IdentitySigner]) -> Signed:
+        if not signers:
+            raise ValueError("signers names at least one signer")
+        self.asked.append((bundle, tuple(signer.identity for signer in signers)))
+        if bundle in self.summaries:
+            named = {(signer.issuer, signer.identity) for signer in signers}
+            if (self.attester.issuer, self.attester.identity) in named:
+                return self.summaries[bundle]
+            raise SigstoreError("the bundle does not verify")
+        if self.inner is None:
+            raise SigstoreError("the bundle does not verify")
+        signed: Signed = self.inner.verify(bundle, signers=signers)
+        return signed
+
+
+def attester_certificate(
+    attester: IdentitySigner, repository: str, /, **changes: str
+) -> Certificate:
+    """The certificate of a summary ``attester`` signed in the repository whose host identifier
+    is ``repository``, at ``main``, the fields ``changes`` names replaced."""
+    certificate = Certificate(
+        issuer=attester.issuer,
+        identity=attester.identity,
+        source_commit="",
+        source_ref="refs/heads/main",
+        repository_id=repository,
+        build_config=attester.identity,
+        runner_environment="github-hosted",
+    )
+    return dataclasses.replace(certificate, **changes)
+
+
+def summary_statement(digest: str, predicate: dict[str, Any], **changes: Any) -> bytes:
+    """The in-toto v1 statement of a verification summary of ``digest`` with ``predicate``, its
+    top-level fields ``changes`` names replaced."""
+    statement: dict[str, Any] = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": "image", "digest": {"sha256": digest.removeprefix("sha256:")}}],
+        "predicateType": "https://slsa.dev/verification_summary/v1",
+        "predicate": predicate,
+    }
+    statement.update(changes)
+    return json.dumps(statement).encode()
 
 
 class FakeWriter:

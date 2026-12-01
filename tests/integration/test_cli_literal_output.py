@@ -9,8 +9,10 @@ for another. Results go to stdout, usage errors to stderr, and no line is wrappe
 on either stream, tty or not.
 
 An argument a command does not take is a usage error, exit 2, the argument shown escaped
-(the CLI output contract, #40 and #42). The group lists ``version`` among its commands. The
-matrix below runs every hostile value through every path a value can reach.
+(the CLI output contract, #40 and #42), and so is a value of ``gora changes``,
+``gora register`` or ``gora summary`` outside its grammar, refused by its rule and never quoted.
+The group lists ``version`` among its commands. The matrix below runs every hostile value
+through every path a value can reach.
 """
 
 import os
@@ -228,6 +230,16 @@ def test_value_renders_literally(
         (["register", "api", "--digest", DIGEST, "{v}"], EXTRA),
         (["register", "{v}", "--digest", DIGEST], "ARTIFACT must be a lowercase DNS"),
         (["register", "api", "--digest", DIGEST, "--output", "{v}"], OUTPUT),
+        # ``gora summary``: the same, a read that attaches no journal.
+        (["summary", "api", "--digest", DIGEST, "{v}"], EXTRA),
+        (["summary", "--x{v}"], "No such option: --x{name}"),
+        (["summary", "api", "--digest", DIGEST, "--output", "{v}"], OUTPUT),
+        (["summary", "{v}", "--digest", DIGEST], "ARTIFACT must be a lowercase DNS"),
+        (["summary", "api", "--digest", "{v}"], "--digest must be sha256:"),
+        (
+            ["summary", "api", "--digest", DIGEST, "--head", "{v}"],
+            "--head must be a git object name",
+        ),
     ],
     ids=[
         "extra-argument",
@@ -246,6 +258,12 @@ def test_value_renders_literally(
         "register-write-extra-argument",
         "register-write-artifact",
         "register-write-output",
+        "summary-extra-argument",
+        "summary-unknown-option",
+        "summary-output",
+        "summary-artifact",
+        "summary-digest",
+        "summary-head",
     ],
 )
 @pytest.mark.parametrize(

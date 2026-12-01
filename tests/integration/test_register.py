@@ -19,6 +19,7 @@ import os
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx2
@@ -32,10 +33,12 @@ from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.adapters.github._http import NOT_INSTALLATION
 from gora.adapters.registries import NO_REGISTRY_TOKEN
+from gora.adapters.sigstore import Signed, SigstoreVerifier
 from gora.api.schemas import schema
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import NON_BLOCKING
 from gora.config.settings import Settings, get_settings
+from gora.domain.evidence import summary as summary_domain
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.release.tags import rc_tag_message
 from gora.domain.release_repository import canonical, v1alpha1
@@ -58,6 +61,7 @@ from tests.integration.test_identifiers_against_git import hermetic_git_env
 from tests.registration_fakes import (
     AMD64,
     ARM64,
+    AttesterVerifier,
     FakeHost,
     FakeRegistry,
     FakeTagger,
@@ -65,7 +69,9 @@ from tests.registration_fakes import (
     Images,
     RefusingVerifier,
     StubEvidence,
+    attester_certificate,
     index_bytes,
+    summary_statement,
 )
 from tests.unit.test_registration import made_history
 
@@ -556,7 +562,8 @@ def test_an_evidence_error_is_exit_1_with_each_problem_on_its_own_line(
     lines = run.err.splitlines()
     assert len(lines) == 11, run.err  # three bundles and eight pieces of the sets
     assert lines[0] == (
-        "sha256:abababab.bundle[0]: does not verify against the builders the policy names"
+        "sha256:abababab.bundle[0]: does not verify against the builders or the attesters the "
+        "policy names"
     )
     assert all(line.startswith("sha256:") and ": " in line for line in lines)
 
@@ -1088,7 +1095,13 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 @pytest.fixture(scope="module")
 def own(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """GORA's own ``main`` up to the commit of the first live build, cloned whole."""
-    root = tmp_path_factory.mktemp("own") / "gora"
+    return own_clone(tmp_path_factory.mktemp("own"))
+
+
+def own_clone(parent: Path) -> Path:
+    """GORA's own ``main`` up to the commit of the first live build, cloned whole into
+    ``parent``; ``tests/integration/test_summary.py`` reads it too."""
+    root = parent / "gora"
     env = hermetic_git_env(root.parent / "home")
     subprocess.run(
         [GIT, "clone", "-q", "--no-checkout", str(REAL_HISTORY), str(root)],
@@ -1225,3 +1238,90 @@ def test_gora_s_first_live_build_registers_at_its_initial_version_with_its_messa
     assert gora.tagger is not None
     assert gora.tagger.images == ["ghcr.io/gora-tools/gora"]
     assert gora.tagger.made == [(OWN_INDEX, version)]
+
+
+OWN_ATTESTER = v1alpha1.IdentitySigner.model_validate(
+    {
+        "issuer": "https://token.actions.githubusercontent.com",
+        "identity": "https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main",
+    }
+)
+SUMMARY_BUNDLE = b"a summary bundle the fake verifier knows"
+
+
+def with_summary(monkeypatch: pytest.MonkeyPatch, policy: str) -> Images:
+    """The recorded registry with a summary of ``gora-attest`` on the index, and the command's
+    verifier the real one with the summary's bundle answered for the attester."""
+    predicate = summary_domain.predicate(
+        project=OWN,
+        attester="gora-attest",
+        image="ghcr.io/gora-tools/gora",
+        digest=OWN_INDEX,
+        head=BUILT,
+        policy_digest=policy,
+        level=BuildLevel.L3,
+        now=datetime(2026, 11, 30, 12, 0, tzinfo=UTC),
+    )
+    signed = Signed(
+        payload=summary_statement(OWN_INDEX, predicate.model_dump(mode="json", by_alias=True)),
+        certificate=attester_certificate(OWN_ATTESTER, "1205220004"),
+    )
+    monkeypatch.setattr(
+        commands,
+        "SigstoreVerifier",
+        lambda: AttesterVerifier(OWN_ATTESTER, {SUMMARY_BUNDLE: signed}, inner=SigstoreVerifier()),
+    )
+    registry = recorded()
+    registry.attached[OWN_INDEX] = (*registry.attached[OWN_INDEX], SUMMARY_BUNDLE)
+    return Images(registry)
+
+
+def test_a_digest_whose_index_carries_the_attester_s_summary_registers_as_before(
+    gora: Gora, own: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration of a digest whose commit has no rc tag yet, and whose index already
+    carries a summary of GORA's attester: the evidence check leaves the summary out of the set,
+    and both the dry run and the write register it at Build L3."""
+    entries = GitRepository(own, git=GIT).entries(BUILT, LAYOUT)
+    tree = load_tree([e for e in entries if is_layout_path(e.path)], release_repository=OWN)
+    declared = tree.artifacts["gora"]
+    assert isinstance(declared.model, v1alpha1.Artifact)
+    version = declared.model.spec.initial_version
+    policy = canonical.policy_digest(tree.policy.document, declared.document)
+
+    planned = gora(
+        "gora",
+        "--digest",
+        OWN_INDEX,
+        "--dry-run",
+        "--output",
+        "json",
+        host=FakeHost(BUILT, repository_id="1205220004"),  # a host that holds no rc tag
+        images=with_summary(monkeypatch, policy),
+        cwd=own,
+        project=OWN,
+        verifier=True,  # the patched verifier stays
+    )
+
+    assert (planned.code, planned.err) == (0, ""), planned.err
+    plan = Registration.model_validate_json(planned.out)
+    assert (plan.outcome, plan.level, plan.version) == ("create", BuildLevel.L3, version)
+
+    writer = FakeWriter()
+    written = gora(
+        "gora",
+        "--digest",
+        OWN_INDEX,
+        "--output",
+        "json",
+        host=FakeHost(BUILT, repository_id="1205220004"),
+        images=with_summary(monkeypatch, policy),
+        cwd=own,
+        project=OWN,
+        verifier=True,
+        writer=writer,
+    )
+
+    assert (written.code, written.err) == (0, ""), written.err
+    assert writer.asked == [(plan.tag, plan.commit, plan.message)]
+    assert Registration.model_validate_json(written.out).outcome == "registered"

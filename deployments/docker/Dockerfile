@@ -125,5 +125,7 @@ RUN /app/.venv/bin/python -m pytest -p no:cacheprovider \
         tests/integration/test_identifiers_against_git.py \
         tests/integration/test_input_globs_against_git.py \
         tests/integration/test_register.py \
+        tests/integration/test_summary.py \
         tests/integration/test_tag_message_against_git.py \
-        tests/unit/test_registration.py
+        tests/unit/test_registration.py \
+        tests/unit/test_summary.py

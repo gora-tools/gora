@@ -1,4 +1,5 @@
-"""The GORA command line: ``gora version``, ``gora changes`` and ``gora register``.
+"""The GORA command line: ``gora version``, ``gora changes``, ``gora register`` and
+``gora summary``.
 
 The other commands of release-model section 11 are decided, not built. ``gora register`` writes
 the rc tag of a verified candidate, then its registry tag; with ``--dry-run`` it computes the
@@ -9,8 +10,11 @@ is detached when the command ends, however it ends. Exit 3 is a registration mad
 incomplete (ADR-017, failure policy rule 2). The asker, the journal's actor, is the transport's
 (ADR-023 section 7): ``cli``, or in GitHub Actions ``github:`` and the login that triggered the
 run.
-``gora changes`` and ``gora register`` are built for a project whose code and release files
-share one repository (``S == R``).
+``gora summary`` computes the verification summary of a digest's evidence check again and
+prints the predicate the policy's attester signs, or ``present``; it is a read, like
+``gora changes`` and ``gora register --dry-run``: it writes nothing and attaches no journal.
+``gora changes``, ``gora register`` and ``gora summary`` are built for a project whose code and
+release files share one repository (``S == R``).
 """
 
 import json
@@ -18,6 +22,7 @@ import os
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from difflib import get_close_matches
 from enum import StrEnum
 from typing import Annotated, Any
@@ -49,7 +54,7 @@ from gora.domain.release.candidates import RefusedError
 from gora.domain.release.identifiers import DIGEST, NAME, SOURCE_COMMIT
 from gora.domain.release_repository.tree import InvalidReleaseTreeError
 from gora.services import changes as service
-from gora.services import registration
+from gora.services import registration, summary
 from gora.text import visible
 
 NO_PROJECT = "no project: pass -p/--project, or set GORA_PROJECT"
@@ -563,6 +568,116 @@ def _show(found: registration.Registration, output: str) -> None:
         # can pass for one of the lines above, and ``_print`` escapes what a line holds.
         for line in found.message.removesuffix("\n").split("\n"):
             _print(f"  {line}" if line else "")
+
+
+def clock() -> datetime:
+    """The time of a summary's computation: now, in UTC."""
+    return datetime.now(UTC)
+
+
+@app.command("summary", cls=_Command)
+def summary_command(
+    ctx: typer.Context,
+    artifact: Annotated[
+        str,
+        typer.Argument(metavar="ARTIFACT", help="The name of a declared artifact."),
+    ],
+    digest: Annotated[
+        str,
+        typer.Option(
+            metavar="DIGEST",
+            help="The digest of the image index: sha256: and 64 lower-case hex digits.",
+        ),
+    ],
+    head: Annotated[
+        str | None,
+        typer.Option(
+            metavar="HEAD",
+            help=(
+                "The head of main whose release files are read: a full object name the caller "
+                "has from the code host. Default: the head of main as the code host gives it."
+            ),
+        ),
+    ] = None,
+    output: Annotated[
+        str,
+        typer.Option(
+            metavar="text|json",
+            help="text: the outcome, then the predicate to sign; json: the body of the API.",
+        ),
+    ] = Output.TEXT,
+) -> None:
+    """Show the verification summary of a digest's evidence check, computed again.
+
+    Verifies the evidence of the digest from the clone in the current directory, the code host
+    and the registry, and prints the predicate of the SLSA verification summary for the
+    policy's attester to sign (attest), or present when a summary it signed already records
+    this result. Nothing is fetched and nothing is written: no attestation and no journal. Exit
+    0 for attest and present; 1 for a refusal or a failure; 2 for a usage error.
+    """
+    if output not in set(Output):
+        raise _ShownUsageError(NO_OUTPUT, ctx)
+    # Every value is checked before a setting is read, a request made or a clone opened.
+    if NAME.problem(artifact) is not None:
+        raise _ShownUsageError(f"ARTIFACT {NAME.rule}", ctx)
+    if DIGEST.problem(digest) is not None:
+        raise _ShownUsageError(f"--digest {DIGEST.rule}", ctx)
+    if head is not None and SOURCE_COMMIT.problem(head) is not None:
+        raise _ShownUsageError(f"--head {SOURCE_COMMIT.rule}", ctx)
+    settings = _settings(ctx)
+    given: str | None = ctx.obj
+    if given is None and not settings.project:
+        raise _ShownUsageError(NO_PROJECT, ctx)
+    project = given if given is not None else settings.project
+    try:
+        host = code_host(project, settings)
+    except ValueError as error:
+        # code_host's message is value-free but for a host it has already made visible.
+        raise _ShownUsageError(str(error), ctx) from None
+    try:
+        found = summary.summarize(
+            project=project,
+            artifact=artifact,
+            digest=digest,
+            head=head,
+            host=host,
+            root=os.getcwd(),
+            git=settings.git,
+            registry=registry,
+            verifier=SigstoreVerifier(),
+            clock=clock,
+        )
+    except InvalidReleaseTreeError as error:
+        for problem in error.problems:
+            _print(str(problem), err=True)
+        raise typer.Exit(1) from None
+    except EvidenceError as error:
+        for path, reason in error.problems:
+            _print(f"{path}: {reason}", err=True)
+        raise typer.Exit(1) from None
+    except (
+        RefusedError,
+        registration.RegistrationError,
+        summary.SummaryError,
+        GitError,
+        GitHubError,
+        RegistryError,
+    ) as error:
+        _print(str(error), err=True)
+        raise typer.Exit(1) from None
+    if output == Output.JSON:
+        # ASCII JSON as it is, as in ``gora changes``.
+        body = found.model_dump(mode="json", by_alias=True)
+        typer.echo(json.dumps(body, ensure_ascii=True, separators=(",", ":")))
+        return
+    _print(f"{found.artifact} {found.digest}")
+    _print(f"outcome: {found.outcome}")
+    if found.predicate is not None:
+        _print("predicate:")
+        # Indented JSON, each line shown as it is and indented, as a tag message is.
+        predicate = found.predicate.model_dump(mode="json", by_alias=True)
+        for line in json.dumps(predicate, ensure_ascii=True, indent=2).split("\n"):
+            _print(f"  {line}")
 
 
 if __name__ == "__main__":

@@ -19,10 +19,22 @@ missing one is a refusal, and so is a second one, since GORA would have to choos
    ``commit`` (L9), and is checked before any bundle is read. A ``RegistryError`` passes through
    unchanged, for registration to report.
 3. For the index and each platform manifest, the registry's bundles are read and each is
-   verified with the builders as the signers. A bundle that does not verify is a refusal, even
-   when the set would be complete without it: whatever sits under the candidate must be the
-   builder's (fail-closed). A verified bundle is classified by the statement's predicate type;
-   one of another type is no part of the set, and is neither required nor refused.
+   verified with the builders as the signers. One that does not verify is verified with the
+   attesters as the signers: GORA's own verification summaries sit on the digests they are
+   about (ADR-018 section 4). A bundle that verifies so, and whose certificate holds the
+   attester's binding (``certificate_problems`` with no commit: the repository identifier
+   given, at ``refs/heads/main``), is left out of the evidence set, neither required nor
+   refused. The identifier given is the artifact's source repository's, and an attester binds
+   to the release repository's (``certificate``): the two are one only while the separate
+   shape is refused (``S == R``), and the binding holds only so. A bundle that verifies as an
+   attester without that binding is a refusal of its own (``ATTESTER_ELSEWHERE``), and one
+   that verifies as neither is a refusal, even when the set would be complete without it:
+   whatever sits under the candidate must be the builder's or the attester's (fail-closed).
+   Only the attesters the caller passes are tried: a ``publicKey`` attester, or one of
+   ``sigstore: github``, is not passed, so its bundle verifies as neither and is refused; with
+   no attester, the second verification is skipped. A bundle verified as the builder's is
+   classified by the statement's predicate type; one of another type is no part of the set,
+   and is neither required nor refused.
 4. The set is required of each digest.
 5. Each statement counts for its digest: provenance by ``provenance.verify``, which binds it to
    the declaration, the host and the builder's certificate; a signature and an SBOM by
@@ -34,7 +46,9 @@ Every refusal is an ``EvidenceError``, found in full across the candidate where 
 problems name the digest in its short form, the kind of evidence and the rule, and never a
 payload's text. The time window of ADR-027 section 7 is not checked here. ``gora register``,
 with or without ``--dry-run``, calls ``verify_candidate`` (``gora.services.registration``)
-before it computes the rc tag's message, and writes nothing until the evidence passes.
+before it computes the rc tag's message, and writes nothing until the evidence passes;
+``gora summary`` calls it before it computes a verification summary
+(``gora.services.summary``).
 """
 
 from collections.abc import Sequence
@@ -69,7 +83,12 @@ _INDEX_SET = (SIGNATURE, PROVENANCE)
 _MANIFEST_SET = (SIGNATURE, PROVENANCE, SBOM)
 _LEVELS = (BuildLevel.L2, BuildLevel.L3)
 
-DOES_NOT_VERIFY = "does not verify against the builders the policy names"
+DOES_NOT_VERIFY = "does not verify against the builders or the attesters the policy names"
+ATTESTER_ELSEWHERE = (
+    "verifies as an attester the policy names, but its certificate is not bound to the release "
+    "repository at refs/heads/main: an attester's bundle made from another repository or ref "
+    "(ADR-027 section 7)"
+)
 IS_MISSING = "is missing: the evidence set names exactly one"
 IS_REPEATED = "is there more than once: the evidence set names exactly one"
 ANOTHER_REVISION = (
@@ -187,6 +206,7 @@ def verify_candidate(
     repository: str,
     repository_id: str,
     builders: Sequence[Signer],
+    attesters: Sequence[IdentitySigner],
     sbom_floor: str,
     registry: Registry,
     verifier: BundleVerifier,
@@ -197,7 +217,9 @@ def verify_candidate(
     ``image`` and ``repository`` are the declaration's ``spec.image`` and
     ``spec.source.repository``, ``repository_id`` the identifier the host gives that repository,
     ``commit`` the source commit being registered, ``builders`` the signers the policy names as
-    the artifact's builders, and ``sbom_floor`` the policy's ``evidence.sbom.minVersion``.
+    the artifact's builders, ``attesters`` the policy's attesters that are Sigstore identities
+    of the public instance, whose bundles bound to that repository at ``main`` are left out of
+    the set (step 3), and ``sbom_floor`` the policy's ``evidence.sbom.minVersion``.
     """
     signers = _identities(builders)
     expected = Expected(
@@ -224,7 +246,15 @@ def verify_candidate(
     wanted: list[tuple[str, tuple[str, ...]]] = [(digest, _INDEX_SET)]
     wanted += [(manifest, _MANIFEST_SET) for manifest in index.manifests]
     for each, required in wanted:
-        found = _classified(each, registry.bundles(each), verifier, signers, problems)
+        found = _classified(
+            each,
+            registry.bundles(each),
+            verifier,
+            signers,
+            attesters=attesters,
+            repository_id=repository_id,
+            problems=problems,
+        )
         for kind in required:
             statements = found.get(kind, [])
             if len(statements) != 1:
@@ -269,18 +299,27 @@ def _classified(
     bundles: Sequence[bytes],
     verifier: BundleVerifier,
     signers: Sequence[IdentitySigner],
+    *,
+    attesters: Sequence[IdentitySigner],
+    repository_id: str,
     problems: Problems,
 ) -> dict[str, list[Signed]]:
-    """The verified bundles of ``digest`` by the kind of evidence they hold, those of a kind the
-    set does not name left out; each bundle that does not verify is a problem."""
+    """The builders' verified bundles of ``digest`` by the kind of evidence they hold, those of
+    a kind the set does not name left out, and so is an attester's bundle bound to the
+    repository at ``main``; each other bundle is a problem."""
     found: dict[str, list[Signed]] = {}
     short = _short(digest)
     for position, bundle in enumerate(bundles):
         at = f"bundle[{position}]"
-        try:
-            signed = verifier.verify(bundle, signers=signers)
-        except SigstoreError:
-            problems.append((f"{short}.{at}", DOES_NOT_VERIFY))
+        signed = _verified(verifier, bundle, signers)
+        if signed is None:
+            attested = _verified(verifier, bundle, attesters) if attesters else None
+            if attested is None:
+                problems.append((f"{short}.{at}", DOES_NOT_VERIFY))
+            elif certificate_problems(
+                attested.certificate, signers=attesters, repository_id=repository_id, commit=None
+            ):
+                problems.append((f"{short}.{at}", ATTESTER_ELSEWHERE))
             continue
         try:
             predicate_type = attestations.kind(signed.payload)
@@ -291,6 +330,16 @@ def _classified(
         if kind is not None:
             found.setdefault(kind, []).append(signed)
     return found
+
+
+def _verified(
+    verifier: BundleVerifier, bundle: bytes, signers: Sequence[IdentitySigner]
+) -> Signed | None:
+    """What ``bundle`` signed, once it verifies against one of ``signers``; None otherwise."""
+    try:
+        return verifier.verify(bundle, signers=signers)
+    except SigstoreError:
+        return None
 
 
 def _check(

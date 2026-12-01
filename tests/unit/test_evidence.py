@@ -6,7 +6,10 @@ at ``sha256:2001a747…``: the index and its two bundles are ``tests/fixtures/re
 the six bundles of its two platform manifests are ``tests/fixtures/evidence`` (its README says
 what each is). The registry is a fake that serves them by digest, and the verifier is the real
 ``SigstoreVerifier`` with GORA's pinned root, so a signature, a certificate and a statement are
-read as they are in production. The suite is offline (TESTING rule 6).
+read as they are in production. The suite is offline (TESTING rule 6). No real signed summary of
+GORA's attester exists yet, so a summary's bundle is served by ``AttesterVerifier``
+(``tests/registration_fakes.py``), which answers a given statement and certificate when the
+attester is among the signers, and hands every other bundle to the real verifier.
 
 TESTING rule 5 asks that a checker of foreign evidence be proven on a foreign producer's
 statement. The signature and CycloneDX statements are cosign's and syft's, tools GORA does not
@@ -20,6 +23,7 @@ import copy
 import dataclasses
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +33,7 @@ import yaml
 import gora
 from gora.adapters.ghcr import RegistryError
 from gora.adapters.sigstore import Signed, SigstoreVerifier
-from gora.domain.evidence import attestations
+from gora.domain.evidence import attestations, summary
 from gora.domain.evidence import certificate as cert
 from gora.domain.evidence.provenance import (
     ANOTHER_DIGEST,
@@ -38,9 +42,10 @@ from gora.domain.evidence.provenance import (
     BuildLevel,
     EvidenceError,
 )
-from gora.domain.release_repository.v1alpha1 import IdentitySigner, KeySigner
-from gora.services import evidence
+from gora.domain.release_repository.v1alpha1 import IdentitySigner, KeySigner, Policy
+from gora.services import evidence, registration
 from gora.services.evidence import BundleVerifier, VerifiedCandidate, verify_candidate
+from tests.registration_fakes import AttesterVerifier, attester_certificate, summary_statement
 from tests.unit import test_provenance as foreign
 from tests.unit import test_provenance_own_build as own
 from tests.unit.test_release_keys import ED25519
@@ -68,6 +73,14 @@ OTHER_COMMIT = "a" * 40
 IN_TOTO_V1 = "https://in-toto.io/Statement/v1"
 
 BUILDER = IdentitySigner.model_validate({"issuer": own.ISSUER, "identity": own.BUILDER})
+ATTESTER = IdentitySigner.model_validate(
+    {
+        "issuer": own.ISSUER,
+        "identity": "https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main",
+    }
+)
+# What no real signed summary exists for: the bytes a fake verifier knows as the attester's.
+SUMMARY_BUNDLE = b"a summary bundle the fake verifier knows"
 
 INDEX_BYTES = (REGISTRY / "index.json").read_bytes()
 FOREIGN_BUNDLE = (FIXTURES / "provenance" / "vaultwarden.sigstore.json").read_bytes()
@@ -170,6 +183,7 @@ def run(registry: FakeRegistry | None, verifier: BundleVerifier, **given: Any) -
         "repository": REPOSITORY,
         "repository_id": REPOSITORY_ID,
         "builders": [BUILDER],
+        "attesters": [ATTESTER],
         "sbom_floor": "1.6",
         "registry": registry or FakeRegistry(),
         "verifier": verifier,
@@ -317,7 +331,7 @@ def test_a_verified_bundle_of_another_predicate_type_is_neither_required_nor_ref
     assert run(registry, verifier) == candidate()
 
 
-# --- a bundle is the builder's, or the candidate is refused --------------------------------
+# --- a bundle is the builder's or the attester's, or the candidate is refused --------------
 
 
 def test_a_bundle_signed_by_another_identity_is_refused_though_the_set_is_full(
@@ -356,6 +370,111 @@ def test_a_verified_bundle_that_is_no_statement_is_refused(cached: Cached) -> No
         (f"{SHORT_AMD64}.bundle[3]._type", WRONG_STATEMENT_TYPE),
         (f"{SHORT_AMD64}.bundle[3].predicateType", NOT_STRING),
     ]
+
+
+# --- an attester's summary sits on the digest it is about ----------------------------------
+
+
+def _summary_signed(**certificate: str) -> Signed:
+    """The attester's summary of the real candidate, signed with the attester's certificate
+    bound to GORA's repository at ``main``, the fields ``certificate`` names replaced."""
+    predicate = summary.predicate(
+        project=REPOSITORY,
+        attester="gora-attest",
+        image=IMAGE,
+        digest=INDEX,
+        head=COMMIT,
+        policy_digest="sha256:" + "cd" * 32,
+        level=BuildLevel.L3,
+        now=datetime(2026, 11, 30, 12, 0, tzinfo=UTC),
+    )
+    return Signed(
+        payload=summary_statement(INDEX, predicate.model_dump(mode="json", by_alias=True)),
+        certificate=attester_certificate(ATTESTER, REPOSITORY_ID, **certificate),
+    )
+
+
+def _with_summary(cached: Cached, signed: Signed) -> tuple[FakeRegistry, AttesterVerifier]:
+    registry = FakeRegistry()
+    registry.attached[INDEX].append(SUMMARY_BUNDLE)
+    return registry, AttesterVerifier(ATTESTER, {SUMMARY_BUNDLE: signed}, inner=cached)
+
+
+def test_the_attester_is_the_one_release_policy_names() -> None:
+    policy = yaml.safe_load((ROOT / "release-policy.yaml").read_text(encoding="utf-8"))
+    attesters = [IdentitySigner.model_validate(a) for a in policy["spec"]["attesters"].values()]
+    assert attesters == [ATTESTER]
+
+
+def test_a_summary_of_the_attester_is_left_out_of_the_set(cached: Cached) -> None:
+    registry, verifier = _with_summary(cached, _summary_signed())
+    assert run(registry, verifier) == candidate()  # the same level, Build L3
+    # Verified with the builders first, then with the attesters.
+    assert [ids for bundle, ids in verifier.asked if bundle == SUMMARY_BUNDLE] == [
+        (BUILDER.identity,),
+        (ATTESTER.identity,),
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"repository_id": "1205220005"}, id="another-repository"),
+        pytest.param({"source_ref": "refs/heads/other"}, id="another-ref"),
+        pytest.param({"repository_id": ""}, id="no-repository"),
+    ],
+)
+def test_a_bundle_of_the_attester_s_identity_from_another_repository_is_refused(
+    cached: Cached, fields: dict[str, str]
+) -> None:
+    registry, verifier = _with_summary(cached, _summary_signed(**fields))
+    assert refused(registry, verifier) == [
+        (f"{SHORT_INDEX}.bundle[2]", evidence.ATTESTER_ELSEWHERE)
+    ]
+
+
+def test_a_summary_with_no_attester_passed_verifies_as_neither_and_is_refused(
+    cached: Cached,
+) -> None:
+    registry, verifier = _with_summary(cached, _summary_signed())
+    assert refused(registry, verifier, attesters=[]) == [
+        (f"{SHORT_INDEX}.bundle[2]", evidence.DOES_NOT_VERIFY)
+    ]
+    # With no attester, the second verification is skipped.
+    assert [ids for bundle, ids in verifier.asked if bundle == SUMMARY_BUNDLE] == [
+        (BUILDER.identity,)
+    ]
+
+
+def test_a_bundle_that_verifies_as_neither_is_refused_though_the_set_is_full(
+    cached: Cached,
+) -> None:
+    other = IdentitySigner.model_validate({"issuer": own.ISSUER, "identity": own.CALLER})
+    registry = FakeRegistry()
+    registry.attached[INDEX].append(SUMMARY_BUNDLE)
+    verifier = AttesterVerifier(other, {SUMMARY_BUNDLE: _summary_signed()}, inner=cached)
+    assert refused(registry, verifier) == [(f"{SHORT_INDEX}.bundle[2]", evidence.DOES_NOT_VERIFY)]
+
+
+def test_an_attester_that_is_a_key_is_not_passed_and_its_bundle_is_refused(
+    cached: Cached,
+) -> None:
+    policy = yaml.safe_load((ROOT / "release-policy.yaml").read_text(encoding="utf-8"))
+    policy["spec"]["attesters"] = {"gora-attest": {"publicKey": ED25519}}
+    attesters = registration.public_attesters(Policy.model_validate(policy))
+    assert attesters == []
+    registry, verifier = _with_summary(cached, _summary_signed())
+    assert refused(registry, verifier, attesters=attesters) == [
+        (f"{SHORT_INDEX}.bundle[2]", evidence.DOES_NOT_VERIFY)
+    ]
+
+
+def test_an_attester_of_github_s_instance_is_not_passed() -> None:
+    policy = yaml.safe_load((ROOT / "release-policy.yaml").read_text(encoding="utf-8"))
+    policy["spec"]["attesters"]["gora-attest"]["sigstore"] = "github"
+    assert registration.public_attesters(Policy.model_validate(policy)) == []
+    del policy["spec"]["attesters"]["gora-attest"]["sigstore"]
+    assert registration.public_attesters(Policy.model_validate(policy)) == [ATTESTER]
 
 
 def test_another_commit_is_refused_before_any_bundle_is_read(cached: Cached) -> None:

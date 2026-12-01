@@ -1,0 +1,206 @@
+{
+  "$defs": {
+    "BuildLevel": {
+      "description": "The SLSA build level a provenance gives: SLSA_BUILD_LEVEL_2 or SLSA_BUILD_LEVEL_3.",
+      "enum": [
+        "SLSA_BUILD_LEVEL_2",
+        "SLSA_BUILD_LEVEL_3"
+      ],
+      "title": "BuildLevel",
+      "type": "string"
+    },
+    "PolicyDigest": {
+      "additionalProperties": false,
+      "description": "The policy digest of the release files the evidence check applied (ADR-026 section 15), as its 64 lower-case hex digits.",
+      "properties": {
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256"
+      ],
+      "title": "PolicyDigest",
+      "type": "object"
+    },
+    "PolicyReference": {
+      "additionalProperties": false,
+      "description": "The policy the evidence check applied: git+https://, the release repository, @ and the commit its files were read at, with no fragment, and their policy digest.",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/PolicyDigest"
+        },
+        "uri": {
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri",
+        "digest"
+      ],
+      "title": "PolicyReference",
+      "type": "object"
+    },
+    "Predicate": {
+      "additionalProperties": false,
+      "description": "The predicate of a SLSA verification summary of the evidence check, as GORA writes it: the attester as verifier.id, the time of the computation in UTC, the image and its digest as resourceUri, the release repository at the commit its files were read at as policy.uri with no fragment and their policy digest, PASSED, and the build level. No other field.",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/PolicyReference"
+        },
+        "resourceUri": {
+          "title": "Resourceuri",
+          "type": "string"
+        },
+        "timeVerified": {
+          "description": "must be an RFC 3339 time in UTC with whole seconds, YYYY-MM-DDTHH:MM:SSZ, on a real date",
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$",
+          "title": "Timeverified",
+          "type": "string"
+        },
+        "verificationResult": {
+          "const": "PASSED",
+          "title": "Verificationresult",
+          "type": "string"
+        },
+        "verifiedLevels": {
+          "items": {
+            "$ref": "#/$defs/BuildLevel"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Verifiedlevels",
+          "type": "array"
+        },
+        "verifier": {
+          "$ref": "#/$defs/Verifier"
+        }
+      },
+      "required": [
+        "verifier",
+        "timeVerified",
+        "resourceUri",
+        "policy",
+        "verificationResult",
+        "verifiedLevels"
+      ],
+      "title": "Predicate",
+      "type": "object"
+    },
+    "Verifier": {
+      "additionalProperties": false,
+      "description": "The verifier: git+https://, the release repository, #attester/ and the name the policy gives the attester that signs the summary.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Verifier",
+      "type": "object"
+    }
+  },
+  "$id": "https://gora.tools/schemas/api/v1/summary.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The verification summary of a digest's evidence check, computed again: the body of `gora summary --output json`. The evidence check passed: commit is the source commit the image index carries, level the lowest build level among the provenances of the build. outcome is attest, with predicate the predicate of predicateType for the policy's attester to sign; or present, with predicate null, when a summary that attester signed already records this result. Nothing is written. Every field is present.",
+  "else": {
+    "properties": {
+      "predicate": {
+        "type": "null"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "outcome": {
+        "const": "attest"
+      }
+    },
+    "required": [
+      "outcome"
+    ]
+  },
+  "properties": {
+    "artifact": {
+      "description": "must be a lowercase DNS label (a-z, 0-9, -), letter first, letter or digit last, at most 63 characters, as a stage name",
+      "maxLength": 63,
+      "pattern": "^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+      "title": "Artifact",
+      "type": "string"
+    },
+    "commit": {
+      "description": "must be a git object name: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits",
+      "maxLength": 64,
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+      "title": "Commit",
+      "type": "string"
+    },
+    "digest": {
+      "description": "must be sha256: followed by exactly 64 lowercase hex digits",
+      "maxLength": 71,
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "level": {
+      "$ref": "#/$defs/BuildLevel"
+    },
+    "outcome": {
+      "enum": [
+        "attest",
+        "present"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "predicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Predicate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "predicateType": {
+      "const": "https://slsa.dev/verification_summary/v1",
+      "title": "Predicatetype",
+      "type": "string"
+    },
+    "project": {
+      "description": "must be github.com/<owner>/<name> in lower case: an owner of letters and digits with single hyphens inside (at most 39), and a name of letters, digits, '.', '_' and - (at most 100), not . or .., not ending in .git",
+      "maxLength": 151,
+      "pattern": "^github\\.com/[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/[a-z0-9._-]{1,100}$",
+      "title": "Project",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "artifact",
+    "digest",
+    "commit",
+    "level",
+    "outcome",
+    "predicateType",
+    "predicate"
+  ],
+  "then": {
+    "properties": {
+      "predicate": {
+        "type": "object"
+      }
+    }
+  },
+  "title": "GORA summary, API v1",
+  "type": "object"
+}

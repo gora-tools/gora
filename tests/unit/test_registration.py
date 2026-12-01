@@ -99,12 +99,13 @@ def history(tmp_path: Path, env: dict[str, str]) -> History:
     return made_history(tmp_path, env)
 
 
-def made_history(tmp_path: Path, env: dict[str, str]) -> History:
-    """The history of this module's docstring, built in ``tmp_path``."""
+def made_history(tmp_path: Path, env: dict[str, str], *, policy: bytes = POLICY) -> History:
+    """The history of this module's docstring, built in ``tmp_path``, with ``policy`` as its
+    policy (``c4`` changes its ``branchAgeDays``)."""
     line = Timeline(Repo(tmp_path / "mono", env))
     found = History(line)
     found.c[1] = line.commit(
-        "chore: start", {"release-policy.yaml": POLICY, "README.md": b"readme"}
+        "chore: start", {"release-policy.yaml": policy, "README.md": b"readme"}
     )
     found.c[2] = line.commit(
         "feat: declare api", {"artifacts/api/artifact.yaml": declaration("api")}
@@ -112,7 +113,7 @@ def made_history(tmp_path: Path, env: dict[str, str]) -> History:
     found.c[3] = line.commit("feat: the first source", {"src/main.py": b"main 1"})
     found.c[4] = line.commit(
         "chore: tune the policy",
-        {"release-policy.yaml": POLICY.replace(b"branchAgeDays: 30", b"branchAgeDays: 31")},
+        {"release-policy.yaml": policy.replace(b"branchAgeDays: 30", b"branchAgeDays: 31")},
     )
     found.c[5] = line.commit("feat: more source", {"src/extra.py": b"extra"})
     found.c[6] = line.commit("docs: the readme", {"README.md": b"readme 2"})
@@ -225,6 +226,35 @@ def test_the_first_candidate_takes_the_initial_version_and_names_its_tag_and_mes
         )
     ]
     assert call["registry"] is images.registry and call["verifier"] is verifier
+    assert call["attesters"] == []  # the policy's one attester is a key: decided, not built
+
+
+def test_registration_passes_the_policy_s_attesters_of_the_public_instance(
+    tmp_path: Path, env: dict[str, str], evidence: StubEvidence
+) -> None:
+    identity = "https://github.com/acme/mono/.github/workflows/attest.yml@refs/heads/main"
+    head, rest = POLICY.split(b"  attesters:\n", 1)
+    _, tail = rest.split(b"  requests:", 1)
+    block = (
+        "    gora-attest:\n"
+        "      issuer: https://token.actions.githubusercontent.com\n"
+        f"      identity: {identity}\n"
+        "    other:\n"
+        "      issuer: https://token.actions.githubusercontent.com\n"
+        f"      identity: {identity.replace('attest.yml', 'other.yml')}\n"
+        "      sigstore: github\n"
+    )
+    policy = head + b"  attesters:\n" + block.encode() + b"  requests:" + tail
+    history = made_history(tmp_path, env, policy=policy)
+    c = history.c
+
+    found = go(history, FakeHost(c[7]), registry_of(c[3]))
+
+    assert found.outcome == "create"
+    (call,) = evidence.calls
+    assert [(a.issuer, a.identity) for a in call["attesters"]] == [
+        ("https://token.actions.githubusercontent.com", identity)
+    ]
 
 
 def test_the_head_given_is_the_head_judged_at_and_the_host_is_not_asked_for_it(

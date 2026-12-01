@@ -34,6 +34,7 @@ restored (correction)
 **Amended:** 2026-11-30 — registration calls the GitHub writer's `create_tag`, through the port `TagWriter`
 **Amended:** 2026-11-30 — a registry read is retried on a transient failure, within the deadline
 **Amended:** 2026-11-30 — the registry adapter writes the registry tag, check-then-act (L22, ADR-022)
+**Amended:** 2026-11-30 — gora summary calls the Sigstore adapter too
 
 ---
 
@@ -679,12 +680,15 @@ with the code.
 #### Sigstore Adapter
 
 Verifies a Sigstore bundle of the public instance, offline, from a trusted root GORA pins, for
-the evidence check of registration (ADR-018 section 4, ADR-027 section 7). Built in
-`gora.adapters.sigstore` on sigstore-python (ADR-005). Its port is its consumer's, as `Registry`
-and `CodeHost` are: `BundleVerifier`, owned by the evidence check in `gora.services.evidence`.
-`gora register`, with or without `--dry-run`, calls the Sigstore adapter through
-`BundleVerifier`, and the registry adapter through `Registry`; it writes to neither, and writes
-the rc tag through the GitHub writer only once the evidence passes.
+the evidence check of registration and of `gora summary` (ADR-018 section 4, ADR-027 section
+7). Built in `gora.adapters.sigstore` on sigstore-python (ADR-005). Its port is its consumer's,
+as `Registry` and `CodeHost` are: `BundleVerifier`, owned by the evidence check in
+`gora.services.evidence`. `gora register`, with or without `--dry-run`, calls the Sigstore
+adapter through `BundleVerifier`, and the registry adapter through `Registry`; it writes to
+neither, and writes the rc tag through the GitHub writer only once the evidence passes.
+`gora summary` calls the two adapters the same way, and also verifies a digest's bundles with
+the policy's attester as the signer, to read back a summary it already signed; it writes
+nothing.
 
 Operation: `SigstoreVerifier().verify(bundle, signers=...)`. Input: a bundle's bytes, as the
 registry adapter returns them, and the Sigstore identities the policy names for the role
@@ -738,7 +742,7 @@ certificate's fields as the domain's `Certificate`. The evidence rules stay in t
 #### Registry Adapter
 
 Reads a digest of an image and the Sigstore bundles attached to it, on GHCR, for the evidence
-check of registration (ADR-018 sections 2 to 4), and writes the registry tag of a candidate on
+check of registration and of `gora summary` (ADR-018 sections 2 to 4), and writes the registry tag of a candidate on
 its digest (ADR-018 section 7, ADR-024 section 2). Built: the two reads below, through the port
 `Registry`, and the write `tag`, through the port `RegistryTagger` (`gora.services.registry`,
 `GhcrTagger`). Decided, not built (release-model section 13): GORA's verification summaries

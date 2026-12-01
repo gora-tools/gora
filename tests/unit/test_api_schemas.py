@@ -1,11 +1,12 @@
 """The published JSON Schemas of the API's bodies, ``/v1`` (release-model section 11).
 
-The committed schemas of ``changes`` and ``register`` are the ones generated from their models,
-byte for byte, written the way the release files' schemas are, and each says what its model says:
-the same fields, all required, the grammars' patterns and lengths. The bodies ``gora changes
---output json`` and ``gora register --output json``, with and without ``--dry-run``, produce
-validate against them in
-``tests/integration/test_changes.py`` and ``tests/integration/test_register.py``.
+The committed schemas of ``changes``, ``register`` and ``summary`` are the ones generated from
+their models, byte for byte, written the way the release files' schemas are, and each says what
+its model says: the same fields, all required, the grammars' patterns and lengths. The bodies
+``gora changes --output json``, ``gora register --output json``, with and without
+``--dry-run``, and ``gora summary --output json`` produce validate against them in
+``tests/integration/test_changes.py``, ``tests/integration/test_register.py`` and
+``tests/integration/test_summary.py``.
 """
 
 import json
@@ -21,6 +22,7 @@ from jsonschema import Draft202012Validator
 import gora
 from gora.api.schemas import DESCRIPTIONS, FILES, SCHEMAS, schema, schema_json, write
 from gora.domain.release.identifiers import GRAMMARS
+from gora.domain.release_repository.formats import TIMESTAMP
 from gora.domain.release_repository.schema import DIALECT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +38,7 @@ def committed(kind: str) -> dict[str, Any]:
 
 def test_the_committed_files_are_exactly_the_published_schemas() -> None:
     assert sorted(p.name for p in COMMITTED.iterdir()) == sorted(f for f, _, _ in FILES.values())
-    assert KINDS == ["Changes", "Registration"]
+    assert KINDS == ["Changes", "Registration", "Summary"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -123,6 +125,57 @@ def test_it_states_what_the_registration_model_states() -> None:
     assert published["$defs"]["BuildLevel"]["enum"] == ["SLSA_BUILD_LEVEL_2", "SLSA_BUILD_LEVEL_3"]
 
 
+def test_it_states_what_the_summary_model_states() -> None:
+    """Every field is present, the predicate's names are the specification's, and the
+    predicate is an object for attest and null for present."""
+    published = committed("Summary")
+    assert published["additionalProperties"] is False
+    assert list(published["properties"]) == [
+        "artifact",
+        "commit",
+        "digest",
+        "level",
+        "outcome",
+        "predicate",
+        "predicateType",
+        "project",
+    ]
+    assert sorted(published["required"]) == sorted(published["properties"])
+    properties = published["properties"]
+    assert properties["outcome"]["enum"] == ["attest", "present"]
+    assert properties["predicateType"]["const"] == "https://slsa.dev/verification_summary/v1"
+    assert properties["predicate"]["anyOf"] == [{"$ref": "#/$defs/Predicate"}, {"type": "null"}]
+    predicate = published["$defs"]["Predicate"]
+    assert (
+        sorted(predicate["properties"])
+        == sorted(predicate["required"])
+        == [
+            "policy",
+            "resourceUri",
+            "timeVerified",
+            "verificationResult",
+            "verifiedLevels",
+            "verifier",
+        ]
+    )
+    assert predicate["properties"]["verificationResult"]["const"] == "PASSED"
+    assert all(d.get("additionalProperties", False) is False for d in published["$defs"].values())
+    validator = Draft202012Validator(published)
+    body: dict[str, Any] = {
+        "project": "github.com/acme/mono",
+        "artifact": "api",
+        "digest": "sha256:" + "ab" * 32,
+        "commit": "c" * 40,
+        "level": "SLSA_BUILD_LEVEL_3",
+        "outcome": "present",
+        "predicateType": "https://slsa.dev/verification_summary/v1",
+        "predicate": None,
+    }
+    assert list(validator.iter_errors(body)) == []
+    assert list(validator.iter_errors({**body, "outcome": "attest"}))
+    assert list(validator.iter_errors({**body, "level": None}))
+
+
 def _patterns(node: Any) -> list[dict[str, Any]]:
     found = []
     if isinstance(node, dict):
@@ -145,11 +198,24 @@ def test_every_published_pattern_and_length_is_a_grammar_s(kind: str, count: int
     assert published <= {(g.pattern, g.max_length) for g in GRAMMARS}
 
 
+def test_every_pattern_of_the_summary_is_a_grammar_s_or_the_policy_digest_s() -> None:
+    patterns = _patterns(committed("Summary"))
+    with_length = {(s["pattern"], s["maxLength"]) for s in patterns if "maxLength" in s}
+    # Calibration: a repository, a commit, a name, a digest and the time of the computation.
+    assert len(with_length) == 5
+    assert with_length <= {(g.pattern, g.max_length) for g in (*GRAMMARS, TIMESTAMP)}
+    assert [s["pattern"] for s in patterns if "maxLength" not in s] == ["^[0-9a-f]{64}$"]
+
+
 def test_the_schemas_are_written_to_the_directory_given(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     write(out)
-    assert sorted(p.name for p in out.iterdir()) == ["changes.json", "register.json"]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "changes.json",
+        "register.json",
+        "summary.json",
+    ]
     for kind in KINDS:
         file = FILES[kind][0]
         assert (out / file).read_text(encoding="utf-8") == schema_json(kind)
