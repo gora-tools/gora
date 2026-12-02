@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://gora.tools/schemas/v1alpha1/stage-state.json
+apiVersion: gora.tools/v1alpha1
+kind: StageState
+metadata:
+  stage: dev
+  artifact: gora
+spec:
+  image: ghcr.io/gora-tools/gora
+  digest: sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8
+  version: 0.6.1-rc
+  sourceCommit: e85d22467b03772149411e95085774e8ca308fd0
+  evidence:
+    vsa: sha256:09195c1371a93c1afce6bff63edb4c5e64561401ddc2ea87f6da9babbf9fd088
+    policy: sha256:0d4bb9ef27ce3e47253d6c37a4a2b0370a9f063c87cb51a8d47c7823aad883ff
+    result: passed
+    time: "2026-12-02T20:39:53Z"
+writtenBy: 0.6.1-rc
