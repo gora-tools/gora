@@ -8,13 +8,17 @@ token and the job's ``packages: write`` (ADR-022 section 14), one registration a
 the journal on standard error, and shows the answer in the job summary. What this file holds is
 the job's invariants, read from the parsed file, offline (TESTING rule 6), and not its text: it
 needs ``build`` alone and runs on a push; its environment, exactly ``contents: read`` and
-``packages: write``, and its limit; its group; its token step and that token's ``write``, the
-one place its token is set, and the order of its steps; the command's digest, that it is no dry
-run, its registry token from ``${{ github.token }}``, and its journal; that a refusal is a red
-run; and that nothing in it builds, signs or pushes, and nothing in it but its token's
-permission and its own ``packages: write`` writes. The jobs ``guard``, ``changes`` and
-``build``, the set of jobs and the places of the token across the file are
-``tests/unit/test_candidate.py``'s, whose readers this file uses.
+``packages: write``, and its limit; its group; its token step, made by the App's client ID, and
+that token's ``write``, the one place its token is set, and the order of its steps; the
+command's digest, that it is no dry run, its registry token from ``${{ github.token }}``, and
+its journal; that the command runs from the pipeline's image by digest, ``docker run`` of
+``"$IMAGE"``, with the checkout mounted read-only as data and nothing of it run, which the step is
+shown here against a stand-in for ``docker`` (each setting by name, the exit codes 0, 3 and any
+other, and the summary each writes); that a refusal is a red run; and that nothing in it builds,
+signs or pushes, and nothing in it but its token's permission and its own ``packages: write``
+writes. The jobs ``guard``, ``changes`` and ``build``, the set of jobs, the image and the
+places of the token across the file are ``tests/unit/test_candidate.py``'s, whose readers this file
+uses.
 
 Each statement is shown red here on a defect of its class (ADR-0016 rule 1), made as a change of
 the real file's text, in the text of the job alone, before it is trusted on the real file. What
@@ -23,6 +27,7 @@ a person reads it.
 """
 
 import copy
+import json
 import re
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -30,12 +35,20 @@ from typing import Any
 import pytest
 
 from tests.unit.test_candidate import (
+    APP_ID_LINE,
     BUILDS,
+    BUILT,
+    CLIENT_LINE,
     COMMIT,
+    DOCKER,
+    DOCKER_USE,
     EXPECTED_INPUTS,
     OTHER_PIN,
     PROJECT,
+    PUSHED,
+    REGISTER_COMMAND,
     REPINNED,
+    RUNNER_VARIABLES,
     SETTING,
     TOKEN_ACTION,
     TOKEN_LINE,
@@ -46,6 +59,7 @@ from tests.unit.test_candidate import (
     _indexes,
     _job,
     _load,
+    _normal,
     _places,
     _runs,
     _scripts,
@@ -54,6 +68,13 @@ from tests.unit.test_candidate import (
     _strings,
     _the_one,
     _uses,
+    builds,
+    checkout_problems,
+    client_id_problems,
+    docker_call_problems,
+    image_problems,
+    resolved_env,
+    run_with_a_stand_in_for_docker,
 )
 
 JOB = "register"
@@ -177,7 +198,7 @@ def boundary_problems(document: Document) -> list[str]:
     """The token is set once in this job, in the env of the step that runs `gora register`, from
     the output of this job's own token step."""
     steps = _steps(document, JOB)
-    running = _the_one(steps, _runs("gora register"))
+    running = _the_one(steps, _runs(REGISTER_COMMAND))
     places = sorted(_places(_register(document)))
     if running is None or places != [f"/steps/{running}/env"]:
         return [f"place: {SETTING} is set at {places} of the job, not only in the env of the step"]
@@ -189,39 +210,24 @@ def boundary_problems(document: Document) -> list[str]:
 
 
 def order_problems(document: Document) -> list[str]:
-    """The checkout, the versions, setup-uv and the sync come before the token step, and the
-    step that runs the command comes right after it."""
+    """The checkout comes before the token step, and the step that runs the command comes right
+    after it."""
     steps = _steps(document, JOB)
     wanted = {
         "checkout": _the_one(steps, _uses("actions/checkout@")),
-        "versions": _the_one(steps, _runs("scripts/gate/versions.sh")),
-        "setup-uv": _the_one(steps, _uses("astral-sh/setup-uv@")),
-        "sync": _the_one(steps, _runs("make sync")),
         "token": _the_one(steps, _uses(TOKEN_ACTION)),
-        "command": _the_one(steps, _runs("gora register")),
+        "command": _the_one(steps, _runs(REGISTER_COMMAND)),
     }
     at = {name: found for name, found in wanted.items() if found is not None}
     missing = [name for name in wanted if name not in at]
     if missing:
         return [f"order: no one step for {missing}"]
-    late = [name for name in ("checkout", "versions", "setup-uv", "sync") if at[name] > at["token"]]
     bad = []
-    if late:
-        bad.append(f"order: {late} come after the token step")
+    if at["checkout"] > at["token"]:
+        bad.append("order: the checkout comes after the token step")
     if at["command"] != at["token"] + 1:
         bad.append("order: the command is not immediately after the token step")
     return bad
-
-
-def sync_problems(document: Document) -> list[str]:
-    """The environment is installed by exactly `make sync-run`: what the release image installs,
-    in the job that can read the App's key."""
-    steps = _steps(document, JOB)
-    found = _indexes(steps, _runs("make sync"))
-    if len(found) != 1:
-        return [f"sync: {len(found)} steps run make sync, not one"]
-    run = str(steps[found[0]].get("run", "")).strip()
-    return [] if run == "make sync-run" else [f"sync: the step runs {run!r}, not make sync-run"]
 
 
 def clone_problems(document: Document) -> list[str]:
@@ -244,7 +250,7 @@ def command_problems(document: Document) -> list[str]:
     """The command runs in bash, never with `--dry-run`, on `$DIGEST`, which is the index `build`
     output and nothing else, at the pushed commit, for the project's literal."""
     steps = _steps(document, JOB)
-    running = _the_one(steps, _runs("gora register"))
+    running = _the_one(steps, _runs(REGISTER_COMMAND))
     if running is None:
         return ["command: no one step runs gora register"]
     step = steps[running]
@@ -274,7 +280,7 @@ def audit_log_problems(document: Document) -> list[str]:
     """The step that runs the command sets `GORA_AUDIT_LOG` to `-`, the journal on standard error,
     and nothing else of the job sets it."""
     steps = _steps(document, JOB)
-    running = _the_one(steps, _runs("gora register"))
+    running = _the_one(steps, _runs(REGISTER_COMMAND))
     if running is None:
         return ["audit-log: no one step runs gora register"]
     value = (steps[running].get("env") or {}).get(AUDIT_LOG)
@@ -326,12 +332,111 @@ def builds_problems(document: Document) -> list[str]:
     """Nothing in the job builds, signs or pushes, and the word `write` appears in it exactly
     twice, and `packages` once: its token step's `permission-contents: write`, through which the
     command writes the rc tag, and the job's `packages: write`, through which it writes the
-    registry tag with the run's own token. Nothing else of the job writes."""
+    registry tag with the run's own token. Nothing else of the job writes. `docker` is refused
+    but for `docker run` of `"$IMAGE"` (`builds` of tests/unit/test_candidate.py): no build, push,
+    login or pull, and no run of another reference."""
     return [
         f"builds: {text!r}"
         for text in _strings(_without_the_jobs_writes(_register(document)))
-        if BUILDS.search(text) or WRITES.search(text) or PUSHES.search(text)
+        if builds(text) or WRITES.search(text) or PUSHES.search(text)
     ]
+
+
+# What the command is handed by name, in order: the four settings of GORA, and the runner's own two,
+# from which the journal's actor is `github:` and the login that triggered the run.
+NAMES = (
+    "GORA_PROJECT",
+    "GORA_GITHUB_TOKEN",
+    "GORA_REGISTRY_TOKEN",
+    "GORA_AUDIT_LOG",
+    "GITHUB_ACTIONS",
+    "GITHUB_TRIGGERING_ACTOR",
+)
+VERSION = "0.6.2-rc"
+MESSAGE = f"feat: a change\n\nGora-candidate: gora {VERSION} {BUILT}\n"
+REGISTERED = json.dumps(
+    {
+        "outcome": "registered",
+        "version": VERSION,
+        "tag": f"v{VERSION}",
+        "commit": PUSHED,
+        "level": "SLSA_BUILD_LEVEL_3",
+        "registered": None,
+        "message": MESSAGE,
+    }
+)
+JOURNAL = '{"event":"registration","actor":"github:octocat"}\n'
+MISSED = "the registration completed; 2 events were not recorded\n"
+REFUSAL = "the digest is not a candidate of gora\n"
+HEADING = "### Registration of gora"
+INCOMPLETE = "### Registration of gora, with an incomplete audit"
+REFUSED = "### Registration of gora refused or incomplete"
+
+
+def registration_problems(document: Document) -> list[str]:
+    """The step that registers, run against a stand-in for `docker`: it calls it as the spec says,
+    every setting by name, and for the exit codes 0, 3 and any other it fails or passes with the
+    command's own status and writes the summary heading the workflow writes."""
+    steps = _steps(document, JOB)
+    running = _the_one(steps, _runs(REGISTER_COMMAND))
+    if running is None:
+        return ["registration: no one step runs gora register from the image"]
+    step = steps[running]
+    env = resolved_env(document, JOB, step)
+    seen = {**RUNNER_VARIABLES, **env}
+    script = str(step.get("run", ""))
+    command = (
+        "register",
+        "gora",
+        "--digest",
+        env.get("DIGEST", "(no DIGEST)"),
+        "--head",
+        env.get("COMMIT", "(no COMMIT)"),
+        "--output",
+        "json",
+    )
+    bad = []
+    registered = run_with_a_stand_in_for_docker(script, env, (0, f"{REGISTERED}\n", JOURNAL))
+    bad += docker_call_problems("registration", registered, seen, NAMES, command)
+    shown = f"- Registry tag: `{env.get('SUBJECT')}:{VERSION}`"
+    first = registered.summary.splitlines()[:1]
+    if registered.code != 0 or first != [HEADING] or shown not in registered.summary:
+        bad.append(
+            f"registration: after exit 0 it exits {registered.code}, with the summary "
+            f"{registered.summary!r}"
+        )
+    if REGISTERED not in registered.stdout or JOURNAL.strip() not in registered.stderr:
+        bad.append("registration: after exit 0 the body or the journal is not in the log")
+    missed = run_with_a_stand_in_for_docker(script, env, (3, f"{REGISTERED}\n", JOURNAL + MISSED))
+    first = missed.summary.splitlines()[:1]
+    if (
+        missed.code != 3
+        or first != [INCOMPLETE]
+        or f"    {MISSED.strip()}" not in missed.summary
+        or "- Outcome: `registered`" not in missed.summary
+    ):
+        bad.append(
+            f"registration: after exit 3 it exits {missed.code}, with the summary "
+            f"{missed.summary!r}"
+        )
+    if REGISTERED not in missed.stdout or MISSED.strip() not in missed.stderr:
+        bad.append("registration: after exit 3 the body or the missed events are not in the log")
+    refused = run_with_a_stand_in_for_docker(script, env, (1, "", JOURNAL + REFUSAL))
+    first = refused.summary.splitlines()[:1]
+    if (
+        refused.code != 1
+        or first != [REFUSED]
+        or f"    {REFUSAL.strip()}" not in refused.summary
+        or "- Outcome" in refused.summary
+        or JOURNAL.strip() in refused.summary
+    ):
+        bad.append(
+            f"registration: after exit 1 it exits {refused.code}, with the summary "
+            f"{refused.summary!r}"
+        )
+    if REFUSAL.strip() not in refused.stderr or JOURNAL.strip() not in refused.stderr:
+        bad.append("registration: after exit 1 the standard error of the command is not in the log")
+    return bad
 
 
 CHECKS = (
@@ -339,12 +444,15 @@ CHECKS = (
     scope_problems,
     group_problems,
     token_step_problems,
+    client_id_problems,
+    image_problems,
+    checkout_problems,
     boundary_problems,
     order_problems,
-    sync_problems,
     clone_problems,
     command_problems,
     audit_log_problems,
+    registration_problems,
     failure_problems,
     builds_problems,
 )
@@ -371,34 +479,42 @@ def test_the_register_job_holds_its_shape() -> None:
     assert problems(_real()) == []
 
 
+def test_the_registration_runs_in_the_image_against_a_stand_in_for_docker() -> None:
+    """The step that registers, run for the exit codes 0, 3 and 1 against a stand-in for
+    `docker`: the container is called as the spec says, with the six settings by name, and the
+    status and the summary heading are the workflow's."""
+    assert registration_problems(_load(_real())) == []
+
+
 def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     """A check that finds nothing is a gate that cannot fail: each thing is there, and the
     reading of it reads it."""
     document = _load(_real())
     assert _register(document)
     steps = _steps(document, JOB)
-    for match in (
-        _uses("actions/checkout@"),
-        _runs("scripts/gate/versions.sh"),
-        _uses("astral-sh/setup-uv@"),
-        _runs("make sync-run"),
-        _uses(TOKEN_ACTION),
-        _runs("gora register"),
-    ):
+    # the checkout as data, the token, and the registration: the three steps, and no other
+    assert len(steps) == 3
+    for match in (_uses("actions/checkout@"), _uses(TOKEN_ACTION), _runs(REGISTER_COMMAND)):
         assert len(_indexes(steps, match)) == 1
-    running = _the_one(steps, _runs("gora register"))
+    running = _the_one(steps, _runs(REGISTER_COMMAND))
     assert running is not None
     assert list(_places(_register(document))) == [f"/steps/{running}/env"]
     assert _token_step(document) is not None
     assert _token_source(document) == TOKEN_SOURCE
     assert len(list(_strings(_register(document)))) > 20
-    assert len(list(_scripts({"jobs": {JOB: _register(document)}}))) == 3
+    assert len(list(_scripts({"jobs": {JOB: _register(document)}}))) == 1
     assert len(CHECKS) == len({check.__name__ for check in CHECKS})
     # The two `write`s of the job are its token's and its own `packages`, and the exemption
-    # takes those out alone.
+    # takes those out alone. The one word `docker` is `docker run` of the image.
     job = _register(document)
     assert [text for text in _strings(job) if WRITES.search(text)] == ["write", "write"]
     assert [text for text in _strings(job) if BUILDS.search(text)] == ["packages"]
+    docker = [text for text in _strings(job) if DOCKER.search(text)]
+    assert len(docker) == 1 and len(DOCKER_USE.findall(_normal(docker[0]))) == 1
+    assert not builds(docker[0])
+    assert [step["with"]["client-id"] for step in steps if _uses(TOKEN_ACTION)(step)] == [
+        "${{ vars.GORA_APP_CLIENT_ID }}"
+    ]
     exempt = list(_strings(_without_the_jobs_writes(job)))
     assert [text for text in exempt if WRITES.search(text) or BUILDS.search(text)] == []
     assert (_token_step(document) or {}).get("with", {}).get("permission-contents") == "write"
@@ -435,8 +551,14 @@ def _append(step: str) -> Callable[[str], str]:
     return defect
 
 
-SYNC_STEP = "      - name: Install the locked environment\n        run: make sync-run\n"
 COMMAND_STEP = "      - name: Register the digest that was built\n"
+COMMAND_COMMENT = "      # Every value reaches the script through env."
+CHECKOUT_BLOCK = re.compile(
+    r"      - uses: actions/checkout@[0-9a-f]{40} # v[\w.]+\n        with:\n"
+    r"          fetch-depth: 0\n          persist-credentials: false\n\n"
+)
+RUN = "\n      - name: Run it\n        run: "
+READ_ONLY_MOUNT = ',readonly"'
 JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n"
 LIMIT = "    timeout-minutes: 10\n"
 AUDIT_LINE = f'          {AUDIT_LOG}: "-"\n'
@@ -451,8 +573,14 @@ def _move_the_token_to_the_job(text: str) -> str:
     return _in_job(LIMIT, f"{LIMIT}{JOB_ENV}")(_in_job(TOKEN_LINE, "")(text))
 
 
-def _sync_after_the_command(text: str) -> str:
-    return _append(f"\n{SYNC_STEP}")(_in_job(SYNC_STEP, "")(text))
+def _checkout_after_the_token(text: str) -> str:
+    """The clone moved to after the token step, whatever the pin is."""
+    before, job, after = _split_register(text)
+    found = CHECKOUT_BLOCK.findall(job)
+    assert len(found) == 1, "the checkout is not in the job register exactly once"
+    moved = CHECKOUT_BLOCK.sub("", job)
+    assert moved.count(COMMAND_COMMENT) == 1
+    return before + moved.replace(COMMAND_COMMENT, found[0] + COMMAND_COMMENT) + after
 
 
 def _not_the_apps_action(text: str) -> str:
@@ -499,7 +627,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     ("packages-removed", _in_job(PACKAGES_LINE, ""), ["scope"]),
     ("packages-read", _in_job(PACKAGES_LINE, "      packages: read\n"), ["scope", "builds"]),
     # the registry tag's token, the run's own
-    ("registry-token-removed", _in_job(REGISTRY_LINE, ""), ["command"]),
+    ("registry-token-removed", _in_job(REGISTRY_LINE, ""), ["command", "registration"]),
     (
         "registry-token-from-secrets-github-token",
         _in_job(REGISTRY_LINE, f"          {REGISTRY_SETTING}: ${{{{ secrets.GITHUB_TOKEN }}}}\n"),
@@ -540,7 +668,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     (
         "no-token-step-of-the-apps",
         _not_the_apps_action,
-        ["token-step", "value", "order", "builds"],
+        ["token-step", "value", "order", "builds", "checkout"],
     ),
     ("token-in-the-job-env", _move_the_token_to_the_job, ["place"]),
     ("token-set-twice", _in_job(LIMIT, f"{LIMIT}{JOB_ENV}"), ["place"]),
@@ -550,7 +678,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
             '          errors="$RUNNER_TEMP/register.err"\n',
             f'          {SETTING}="$COMMIT"\n          errors="$RUNNER_TEMP/register.err"\n',
         ),
-        ["place"],
+        ["place", "registration"],
     ),
     # the token step
     (
@@ -594,8 +722,69 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         _in_job(COMMAND_STEP, f"      - name: Pause\n        run: echo pause\n\n{COMMAND_STEP}"),
         ["order"],
     ),
-    ("the-sync-after-the-command", _sync_after_the_command, ["order"]),
-    ("sync-test-in-the-job", _in_job("run: make sync-run", "run: make sync-test"), ["sync"]),
+    ("the-checkout-after-the-token", _checkout_after_the_token, ["order"]),
+    # the token is minted by the App's client ID, and by nothing else
+    ("app-id-back", _in_job(CLIENT_LINE, APP_ID_LINE), ["inputs", "client-id"]),
+    ("both-inputs", _in_job(CLIENT_LINE, f"{CLIENT_LINE}{APP_ID_LINE}"), ["inputs", "client-id"]),
+    # one image, run as `docker run`, and nothing of the checkout
+    (
+        "a-docker-run-of-a-literal-reference",
+        _append(f"{RUN}docker run --rm ghcr.io/gora-tools/gora:latest version\n"),
+        ["image", "builds"],
+    ),
+    (
+        "a-docker-run-of-another-image",
+        _append(f"{RUN}docker run --rm alpine version\n"),
+        ["image", "builds"],
+    ),
+    ("a-docker-build", _append(f"{RUN}docker build -t x .\n"), ["builds"]),
+    ("a-docker-login", _append(f"{RUN}docker login ghcr.io\n"), ["builds"]),
+    ("a-docker-push", _append(f"{RUN}docker push ghcr.io/gora-tools/gora\n"), ["builds"]),
+    ("a-docker-pull-of-another-reference", _append(f"{RUN}docker pull alpine\n"), ["builds"]),
+    ("a-make-sync-run-step", _append(f"{RUN}make sync-run\n"), ["checkout"]),
+    ("a-uv-run", _append(f"{RUN}uv run --no-sync gora version\n"), ["checkout"]),
+    ("the-versions-script", _append(f"{RUN}scripts/gate/versions.sh\n"), ["checkout"]),
+    ("a-script-of-the-checkout", _append(f"{RUN}./tools/register.sh\n"), ["checkout"]),
+    ("python-of-the-checkout", _append(f"{RUN}python3 tools/register.py\n"), ["checkout"]),
+    (
+        "a-setup-uv-step",
+        _append("\n      - name: Use it\n        uses: astral-sh/setup-uv@v10\n"),
+        ["checkout"],
+    ),
+    (
+        "a-local-action",
+        _append("\n      - name: Use it\n        uses: ./.github/actions/register\n"),
+        ["checkout"],
+    ),
+    (
+        "a-step-in-a-directory-of-the-checkout",
+        _append(f"{RUN}echo hi\n        working-directory: tools\n"),
+        ["checkout"],
+    ),
+    # the registration, run against a stand-in for docker: every setting by name
+    (
+        "the-registry-token-is-no-setting-of-the-container",
+        _in_job("-e GORA_REGISTRY_TOKEN ", ""),
+        ["registration"],
+    ),
+    (
+        "the-actor-is-not-handed-over",
+        _in_job(" -e GITHUB_TRIGGERING_ACTOR", ""),
+        ["registration"],
+    ),
+    ("the-runner-flag-is-not-handed-over", _in_job("-e GITHUB_ACTIONS ", ""), ["registration"]),
+    (
+        "the-token-of-the-app-is-not-handed-over",
+        _in_job("-e GORA_GITHUB_TOKEN ", ""),
+        ["registration"],
+    ),
+    (
+        "the-registry-token-by-value",
+        _in_job("-e GORA_REGISTRY_TOKEN ", "-e GORA_REGISTRY_TOKEN=$GORA_REGISTRY_TOKEN "),
+        ["registration"],
+    ),
+    ("the-mount-is-writable", _in_job(READ_ONLY_MOUNT, '"'), ["registration"]),
+    ("the-container-is-not-read-only", _in_job(" --read-only", ""), ["registration"]),
     # the clone
     ("shallow-clone", _in_job("fetch-depth: 0", "fetch-depth: 1"), ["clone"]),
     (
@@ -604,7 +793,11 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["clone"],
     ),
     # the command
-    ("dry-run-added", _in_job(f" {HEAD_FLAG}", f" --dry-run {HEAD_FLAG}"), ["dry-run"]),
+    (
+        "dry-run-added",
+        _in_job(f" {HEAD_FLAG}", f" --dry-run {HEAD_FLAG}"),
+        ["dry-run", "registration"],
+    ),
     (
         "digest-from-the-job-changes",
         _in_job(f"DIGEST: {BUILD_INDEX}", "DIGEST: ${{ needs.changes.outputs.body }}"),
@@ -618,7 +811,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     (
         "digest-flag-removed",
         _in_job(f" {DIGEST_FLAG}", ""),
-        ["digest"],
+        ["digest", "registration"],
     ),
     (
         "commit-from-elsewhere",
@@ -628,7 +821,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     (
         "head-removed",
         _in_job(f" {HEAD_FLAG}", ""),
-        ["command"],
+        ["command", "registration"],
     ),
     (
         "project-from-the-repository",
@@ -636,7 +829,7 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
         ["command"],
     ),
     # the journal
-    ("audit-log-removed", _in_job(AUDIT_LINE, ""), ["audit-log"]),
+    ("audit-log-removed", _in_job(AUDIT_LINE, ""), ["audit-log", "registration"]),
     (
         "audit-log-a-file",
         _in_job(AUDIT_LINE, f"          {AUDIT_LOG}: /tmp/audit.jsonl\n"),
@@ -658,17 +851,17 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     (
         "the-command-or-true",
         _in_job('2>"$errors")', '2>"$errors" || true)'),
-        ["failure"],
+        ["failure", "registration"],
     ),
     (
         "the-step-exits-zero",
         _in_job('          exit "$status"\n', "          exit 0\n"),
-        ["failure"],
+        ["failure", "registration"],
     ),
     (
         "errors-are-ignored",
         _in_job('          errors="$RUNNER_TEMP/register.err"\n', "          set +e\n"),
-        ["failure"],
+        ["failure", "registration"],
     ),
     # nothing builds, signs, writes or pushes
     *[
@@ -714,12 +907,15 @@ def test_the_defects_cover_every_check() -> None:
         "place",
         "value",
         "order",
-        "sync",
+        "client-id",
+        "image",
+        "checkout",
         "clone",
         "command",
         "dry-run",
         "digest",
         "audit-log",
+        "registration",
         "failure",
         "builds",
     }

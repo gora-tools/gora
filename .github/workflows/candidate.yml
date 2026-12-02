@@ -38,9 +38,12 @@ name: Candidate
 # `gora register` is the only place this file names the token of Actions, but the permission
 # reaches every step of the job through `github.token`, the default `token` input of its
 # actions (the clone keeps none: its checkout persists no credential). What the jobs run is the
-# code of a commit already on main, its dependencies locked by hash in uv.lock, three
-# third-party actions pinned by commit, and an environment that only main reaches. The risk ends when the key moves
-# to a signer and the jobs hold none (ADR-023 section 11).
+# GORA image by digest, the pipeline's one image (`IMAGE` below, the same as attest.yml's), two
+# actions pinned by commit, and an environment that only main reaches. The checkout is data: it
+# is mounted read-only into the container and nothing of it runs, no script, no `make`, no `uv`,
+# no local action. A change of GORA's code reaches the pipeline only when a reviewed pull request
+# moves the digest in both files (ADR-024 section 9). The risk ends when the key moves to a
+# signer and the jobs hold none (ADR-023 section 11).
 #
 # The job `changes` never uses the token of Actions: no `github.token`, no
 # `secrets.GITHUB_TOKEN`. The job `register` uses it only as GORA_REGISTRY_TOKEN, in the env of
@@ -54,6 +57,12 @@ on:
 
 # Nothing by default; the jobs `changes`, build, `register` and `attest` ask for what they need.
 permissions: {}
+
+env:
+  # The image of v0.6.1-rc, registered on e85d224 (the merge of #221) by run 46812282117: the
+  # pipeline's one image, by digest and by no tag, the same as attest.yml's. The jobs `changes`
+  # and `register` run their commands from it; no job or step sets `IMAGE`.
+  IMAGE: ghcr.io/gora-tools/gora@sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8
 
 jobs:
   # The first job of the run. It checks out nothing and holds no permission: it reads the ref the
@@ -88,39 +97,18 @@ jobs:
       body: ${{ steps.ask.outputs.body }}
     steps:
       # The whole history, as the Git adapter reads it: no shallow clone, no filter, and no
-      # credential left in the clone.
+      # credential left in the clone. It is data, and nothing in it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      # The exact uv and Python the release image is built with, both declared in its
-      # Dockerfile. shell: bash is pipefail: versions.sh exiting 2 fails the
-      # step, where the default shell ends the pipe with tee's 0 and the outputs stay empty.
-      - name: Read the exact uv and Python
-        id: versions
-        shell: bash
-        run: scripts/gate/versions.sh | tee -a "$GITHUB_OUTPUT"
-
-      - name: Install uv, and select that Python
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: ${{ steps.versions.outputs.uv }}
-          python-version: ${{ steps.versions.outputs.python }}
-          enable-cache: false
-
-      # uv.lock exactly, as the release image installs it: no extras, no test or check group,
-      # and the build backend (TESTING rule 3). This job can read the App's key, so it runs no
-      # package the lock has no use for here.
-      - name: Install the locked environment
-        run: make sync-run
 
       # GORA's App, narrowed to read, for the one repository. Minted last before its use.
       - name: Make the App's installation token
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.GORA_APP_ID }}
+          client-id: ${{ vars.GORA_APP_CLIENT_ID }}
           private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
           owner: gora-tools
           repositories: gora
@@ -128,7 +116,10 @@ jobs:
           permission-metadata: read
 
       # GORA_PROJECT is a literal: ${{ github.repository }} has no host and keeps the host's
-      # case (README, "Configuration"). Every value reaches the script through env.
+      # case (README, "Configuration"). Every value reaches the script through env, and both
+      # settings reach the container by name, so the token is on no command line. GORA runs from
+      # the image by digest, read-only, with the checkout mounted read-only as its working
+      # directory; the container's standard error goes to the log.
       #
       # The head is the pushed commit, not the head of main the host gives when this step runs:
       # a merge after the checkout is not in the clone, and asking the host for it would refuse
@@ -142,7 +133,11 @@ jobs:
           GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
           COMMIT: ${{ github.sha }}
         run: |
-          body=$(uv run --no-sync gora changes --output json --head "$COMMIT")
+          body=$(docker run --rm --read-only \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/work,readonly" \
+            --workdir /work \
+            -e GORA_PROJECT -e GORA_GITHUB_TOKEN \
+            "$IMAGE" changes --output json --head "$COMMIT")
           echo "body=$body" >> "$GITHUB_OUTPUT"
           echo "$body"
 
@@ -201,26 +196,12 @@ jobs:
       group: register-gora
       cancel-in-progress: false
     steps:
-      # The same clone as `changes` takes: the whole history, and no credential left in it.
+      # The same clone as `changes` takes: the whole history, and no credential left in it. It is
+      # data, and nothing in it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Read the exact uv and Python
-        id: versions
-        shell: bash
-        run: scripts/gate/versions.sh | tee -a "$GITHUB_OUTPUT"
-
-      - name: Install uv, and select that Python
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: ${{ steps.versions.outputs.uv }}
-          python-version: ${{ steps.versions.outputs.python }}
-          enable-cache: false
-
-      - name: Install the locked environment
-        run: make sync-run
 
       # GORA's App for the one repository: this job's own, never the token of `changes`, with
       # contents to create the rc tag and metadata to read. Minted last before its use, and
@@ -229,19 +210,24 @@ jobs:
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.GORA_APP_ID }}
+          client-id: ${{ vars.GORA_APP_CLIENT_ID }}
           private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
           owner: gora-tools
           repositories: gora
           permission-contents: write
           permission-metadata: read
 
-      # Every value reaches the script through env. The command writes two tags: the rc tag with
-      # the App's token (GORA_GITHUB_TOKEN), and the registry tag with the run's own token and the
-      # job's `packages: write` (GORA_REGISTRY_TOKEN), each set here alone. GORA_AUDIT_LOG is "-":
-      # the journal is standard error (ADR-027 section 3), one JSON object to a line, among the
-      # command's own lines, and every line of standard error goes to the log. IMAGE is a literal,
-      # as GORA_PROJECT is: spec.image of artifacts/gora/artifact.yaml, for the summary.
+      # Every value reaches the script through env. GORA runs from the image by digest, read-only,
+      # with the checkout mounted read-only as its working directory, and every setting reaches
+      # the container by name, so no token is on a command line. The command writes two tags: the
+      # rc tag with the App's token (GORA_GITHUB_TOKEN), and the registry tag with the run's own
+      # token and the job's `packages: write` (GORA_REGISTRY_TOKEN), each set here alone.
+      # GORA_AUDIT_LOG is "-": the journal is standard error (ADR-027 section 3), one JSON object
+      # to a line, among the command's own lines, and every line of standard error goes to the
+      # log. GITHUB_ACTIONS and GITHUB_TRIGGERING_ACTOR are the runner's own variables, which the
+      # journal's actor is read from: `github:` and the login that triggered the run (ADR-023
+      # section 7). SUBJECT is a literal, as GORA_PROJECT is: spec.image of
+      # artifacts/gora/artifact.yaml, for the summary.
       #
       # Exit 0: the command's JSON body goes to the log and, as the outcome (registered, or
       # present when the commit is already the newest registered candidate), the version, the
@@ -263,13 +249,18 @@ jobs:
           GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
           GORA_REGISTRY_TOKEN: ${{ github.token }}
           GORA_AUDIT_LOG: "-"
-          IMAGE: ghcr.io/gora-tools/gora
+          SUBJECT: ghcr.io/gora-tools/gora
           DIGEST: ${{ needs.build.outputs.index }}
           COMMIT: ${{ github.sha }}
         run: |
           errors="$RUNNER_TEMP/register.err"
           status=0
-          body=$(uv run --no-sync gora register gora --digest "$DIGEST" --head "$COMMIT" --output json 2>"$errors") || status=$?
+          body=$(docker run --rm --read-only \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/work,readonly" \
+            --workdir /work \
+            -e GORA_PROJECT -e GORA_GITHUB_TOKEN -e GORA_REGISTRY_TOKEN -e GORA_AUDIT_LOG \
+            -e GITHUB_ACTIONS -e GITHUB_TRIGGERING_ACTOR \
+            "$IMAGE" register gora --digest "$DIGEST" --head "$COMMIT" --output json 2>"$errors") || status=$?
           cat "$errors" >&2
           if [ "$status" -eq 0 ] || [ "$status" -eq 3 ]; then
             echo "$body"
@@ -284,7 +275,7 @@ jobs:
                 awk '/^the registration completed; [0-9]+ events were not recorded/ { print "    " $0 }' "$errors"
               fi
               echo
-              jq -r --arg image "$IMAGE" '
+              jq -r --arg image "$SUBJECT" '
                 "- Outcome: `\(.outcome)`",
                 "- Version: `\(.version)`",
                 "- Tag: `\(.tag)` at `\(.commit)`",

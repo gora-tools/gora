@@ -19,9 +19,10 @@ name: Attest
 # question, signs nothing and passes.
 #
 # Why the image is named by digest here, and not by what `prod` holds: until `prod` holds a version
-# of GORA, the pipeline runs the digest its workflow names (ADR-024 section 9). It is the image of
-# `v0.4.0-rc`, the first candidate whose image has `gora summary`; a pull request moves it, and
-# the pull request is a change of this gate file. The workflow signs only what GORA computes: the
+# of GORA, the pipeline runs the digest its workflow names (ADR-024 section 9). It is the
+# pipeline's one image, the same as candidate.yml's, whose jobs `changes` and `register` run their
+# commands from it; a pull request moves it in both files, and the pull request is a change of
+# gate files. The workflow signs only what GORA computes: the
 # artifact is `gora`, the project `github.com/gora-tools/gora` and the head the commit that ran it,
 # literals and the run's own context, never values of the caller (ADR-027 section 7).
 #
@@ -52,8 +53,9 @@ on:
 permissions: {}
 
 env:
-  # The image of v0.4.0-rc, registered on 06c4da3 (the merge of #218) by run 46577588078.
-  IMAGE: ghcr.io/gora-tools/gora@sha256:8e219ccff14ae1cef18ae0c4fdc14497ad81f3e7b6e0d41dafa2ac4316d2c950
+  # The image of v0.6.1-rc, registered on e85d224 (the merge of #221) by run 46812282117: the
+  # pipeline's one image, the same as candidate.yml's.
+  IMAGE: ghcr.io/gora-tools/gora@sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8
 
 jobs:
   # One group for each digest: a newer candidate never drops an older one's pending job, and two
