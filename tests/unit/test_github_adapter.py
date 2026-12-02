@@ -628,6 +628,38 @@ def test_a_pull_request_number_at_either_end_of_the_range_is_read(
     assert pr.number == number
 
 
+@pytest.mark.parametrize("operation", sorted(PULL_REQUEST_READS))
+@pytest.mark.parametrize(
+    "node_id",
+    ["", "PR kwDOAbc123", "PR_kwDOAbcé", "P" * 256],
+    ids=["empty", "space", "non-ascii", "256-characters"],
+)
+def test_a_pull_request_whose_node_id_is_not_the_host_s_form_is_a_github_error(
+    operation: str, node_id: str
+) -> None:
+    """The id names the pull request in a GraphQL call, so an id that is empty, holds a space or
+    a character beyond printable ASCII, or is longer than 255 characters is refused when read,
+    and the error never shows it."""
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="unexpected response") as info:
+        _pull_request_reader(
+            operation, _pull_request_json(node_id=json.dumps(node_id, ensure_ascii=True)), audit
+        )
+
+    assert node_id not in str(info.value) or node_id == ""
+    assert audit.events == []
+
+
+@pytest.mark.parametrize("operation", sorted(PULL_REQUEST_READS))
+@pytest.mark.parametrize("node_id", ["P" * 255, "PR_kwDOAbc123"])
+def test_a_pull_request_node_id_of_the_host_s_form_is_read(operation: str, node_id: str) -> None:
+    pr = _pull_request_reader(operation, _pull_request_json(node_id=f'"{node_id}"'), AuditLogger())
+
+    assert isinstance(pr, PullRequest)
+    assert pr.node_id == node_id
+
+
 BAD_FIELDS = {
     "no-html_url": {"html_url": None},
     "html_url-a-number": {"html_url": "5"},

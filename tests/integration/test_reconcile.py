@@ -25,9 +25,10 @@ from gora.services import reconcile as loop
 from gora.services import summary as summary_service
 from gora.services.notifier import Notifier
 from gora.transport.cli.commands import NO_VERSION, app
-from tests.audit_fakes import GORA_APP, FakePromotions, fail_writes, journal_events, rules
+from tests.audit_fakes import fail_writes, journal_events
 from tests.integration.test_changes import PROJECT
 from tests.integration.test_git_adapter import GIT
+from tests.reconcile_fakes import GORA_APP, FakePromotions, rules
 from tests.registration_fakes import AttesterVerifier, StubEvidence
 from tests.unit.test_reconcile import BRANCH, DIGEST1, World, build
 from tests.unit.test_summary import ATTESTER, IDENTITY_POLICY, NOW
