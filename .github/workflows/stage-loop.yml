@@ -1,0 +1,200 @@
+name: Stage loop
+
+# Gate-defining file (ADR-0016 rule 7). It runs `gora reconcile`, one run of the stage loop
+# (ADR-023 section 8): the pull request that promotes the newest eligible candidate into the first
+# stage, kept on the head of main, GORA's status on it, the host's auto-merge on it, and the check
+# of the commit of main the pipeline was started for. The loop is level-triggered: each run reads
+# Git, the host and the registry and keeps no state, so it runs on every event that can move it and
+# as a periodic reconciliation, and a missed event delays it and strands nothing.
+#
+# What starts it: the end of each Candidate run on main, whatever its conclusion (every push to
+# main ends in one, after `register` and `attest` when there is a candidate, so it covers a
+# registration and the merge of a promotion), a commit status, every thirty minutes, and a
+# person's dispatch. The thirty minutes are the periodic reconciliation, a re-check that holds back
+# and batches nothing: it is no schedule in the sense of L20 (ADR-023 section 8). No review starts
+# it yet: a review can move only an `approval` stage, and only the first, `auto`, stage is built.
+# A status starts the first job only when its context is a verification the release policy names,
+# as `<stage>/<artifact>/<name>`; GORA's own status, `gora`, which its token posts and which starts
+# workflows, starts no job at all, so nothing holds the App's key for it.
+#
+# What it runs is the GORA image by digest, the pipeline's one image (`IMAGE` below, the same as
+# candidate.yml's and attest.yml's), until `prod` holds a version of GORA (ADR-024 section 9), with
+# the checkout mounted read-only as data and nothing of it run: no script, no `make`, no `uv`, no
+# local action. GORA_VERSION is the version a state file records as the GORA that wrote it, and the
+# image does not carry it: the step `version` holds it to the rc tag of that version, whose
+# message ends with the digest it was registered for, so the pair cannot drift apart unseen.
+# A change of GORA's code reaches the pipeline only when a reviewed pull request moves the digest
+# and the version in the three files that name them (ADR-024 section 9).
+#
+# The job `reconcile` is the one job of this file that mints GORA's App token, for the one command
+# it runs, with the App's own permissions, each used: contents to commit and move the branch under
+# gora/, pull requests for the promotion and its auto-merge, statuses for GORA's status, and
+# metadata to read (ADR-023 section 11: a token for each operation). The jobs `changes` and
+# `register` of candidate.yml mint theirs for their own commands.
+#
+# The risk this accepts: the App's private key and the Slack token can be read by every step of the
+# job `reconcile`, because the runner holds every secret a job references for the whole job, and
+# the App's token can write the commits, branches, pull requests and statuses of this repository.
+# The order of the steps changes none of that: the token is minted last before its use only to
+# shorten its life. The risk is bounded by what runs: the image by digest, two actions pinned by
+# commit, one git command on the clone as data, and an environment that only main reaches. The
+# risk ends when the key moves to a signer and the jobs hold none (ADR-023 section 11).
+#
+# The job never uses the token of Actions: no `github.token`, no `secrets.GITHUB_TOKEN`.
+# tests/unit/test_stage_loop_workflow.py holds this file.
+
+on:
+  workflow_run:
+    workflows: [Candidate]
+    types: [completed]
+    branches: [main]
+  status:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+# Nothing by default; the job `reconcile` asks for what it needs.
+permissions: {}
+
+env:
+  # The image of v0.6.1-rc, registered on e85d224 (the merge of #221) by Candidate run
+  # 46812282117: the pipeline's one image, by digest and by no tag, the same as candidate.yml's and
+  # attest.yml's, and its version, which the step `version` holds to the rc tag. No job or step
+  # sets either.
+  IMAGE: ghcr.io/gora-tools/gora@sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8
+  GORA_VERSION: 0.6.1-rc
+
+jobs:
+  # The first job of the run. It checks out nothing and holds no permission: it reads the ref the
+  # run was started on, and, for a status, the context. A status the policy does not name starts no
+  # job, since the condition is this job's and `reconcile` needs it. The context is one of the
+  # verifications of the release policy, `<stage>/<artifact>/<name>` for each stage, each declared
+  # artifact and each stage's effective `verify`; tests/unit/test_stage_loop_workflow.py derives
+  # the list from the release files with GORA's own loader and holds it equal.
+  guard:
+    name: guard
+    if: github.event_name != 'status' || contains(fromJSON('["dev/gora/smoke", "staging/gora/smoke", "prod/gora/smoke"]'), github.event.context)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Refuse any ref but main
+        id: guard
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::${GITHUB_REF:-(no ref)} is not refs/heads/main." \
+              "GORA reconciles the promotions of main and nowhere else."
+            exit 1
+          fi
+          echo "reconciling the promotions of ${GITHUB_REF}"
+
+  # One run of the loop at a time and none cancelled: a newer run that is waiting replaces an older
+  # one that is waiting, which loses nothing, since the run reads the state itself.
+  reconcile:
+    name: reconcile
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: gora
+    permissions:
+      contents: read
+    concurrency:
+      group: stage-loop
+      cancel-in-progress: false
+    steps:
+      # The whole history and the tags, as the loop reads them from its full local clone, and no
+      # credential left in it. It is data, and nothing in it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The workflow's IMAGE and GORA_VERSION are held to the record of the version: its rc tag is
+      # an annotated tag of the clone, and the last line of its message is exactly the trailer
+      # GORA wrote there, naming that version and that digest. Anything else is red, and the error
+      # names the check that failed and echoes nothing of the tag. This runs the runner's git on
+      # the clone as data; nothing of the checkout runs.
+      - name: Hold the version to the record of its tag
+        id: version
+        shell: bash
+        run: |
+          if ! [[ "${GORA_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc$ ]]; then
+            echo "::error::GORA_VERSION is not an rc version."
+            exit 1
+          fi
+          if ! [[ "${IMAGE:-}" =~ ^ghcr\.io/gora-tools/gora@sha256:[0123456789abcdef]{64}$ ]]; then
+            echo "::error::IMAGE is not the GORA image by digest."
+            exit 1
+          fi
+          tag="refs/tags/v${GORA_VERSION}"
+          kind=$(git cat-file -t "$tag" 2>/dev/null) || kind=
+          if [ "$kind" != "tag" ]; then
+            echo "::error::The rc tag of GORA_VERSION is not an annotated tag of the clone."
+            exit 1
+          fi
+          last=$(git cat-file tag "$tag" | awk 'NF { line = $0 } END { print line }')
+          if [ "$last" != "Gora-candidate: gora ${GORA_VERSION} ${IMAGE#*@}" ]; then
+            echo "::error::The message of the rc tag does not end with the trailer of this image."
+            exit 1
+          fi
+          echo "the image is the record of v${GORA_VERSION}"
+
+      # GORA's App, for the one repository, with the App's own four permissions. Minted last before
+      # its use.
+      - name: Make the App's installation token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GORA_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GORA_APP_PRIVATE_KEY }}
+          owner: gora-tools
+          repositories: gora
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-metadata: read
+
+      # GORA_PROJECT is a literal: ${{ github.repository }} has no host and keeps the host's case
+      # (README, "Configuration"). GORA_GITHUB_APP_ID comes from the environment's variable
+      # GORA_APP_ID and from nowhere else. Every value reaches the script through env, and every
+      # setting reaches the container by name, so no token is on a command line. GORA runs from the
+      # image by digest, read-only, with the checkout mounted read-only as its working directory;
+      # the command's standard output and error go to the log, and no job summary is written: the
+      # pull request and Slack are the record. GITHUB_ACTIONS and GITHUB_TRIGGERING_ACTOR are the
+      # runner's own variables, which the journal's actor is read from (ADR-023 section 7).
+      #
+      # The arguments come from the event alone: the commit of the Candidate run whose end started
+      # this one, the context of the status, or nothing for the periodic run and a person's. Any
+      # other event is red without running the container. The step exits with the command's status:
+      # 0, or red on 1, 2 and 3.
+      - name: Run the stage loop
+        id: loop
+        shell: bash
+        env:
+          GORA_PROJECT: github.com/gora-tools/gora
+          GORA_GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          GORA_GITHUB_APP_ID: ${{ vars.GORA_APP_ID }}
+          GORA_AUDIT_LOG: "-"
+          GORA_SLACK_ENABLED: ${{ vars.GORA_SLACK_ENABLED }}
+          GORA_SLACK_CHANNEL: ${{ vars.GORA_SLACK_CHANNEL }}
+          GORA_SLACK_BOT_TOKEN: ${{ secrets.GORA_SLACK_BOT_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+          CONTEXT: ${{ github.event.context }}
+        run: |
+          case "${EVENT:-}" in
+            workflow_run) set -- --head "$HEAD" ;;
+            status) set -- --status-context "$CONTEXT" ;;
+            schedule | workflow_dispatch) set -- ;;
+            *)
+              echo "::error::${EVENT:-(no event)} does not start the stage loop."
+              exit 1
+              ;;
+          esac
+          docker run --rm --read-only \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/work,readonly" \
+            --workdir /work \
+            -e GORA_PROJECT -e GORA_GITHUB_TOKEN -e GORA_GITHUB_APP_ID -e GORA_VERSION \
+            -e GORA_AUDIT_LOG -e GORA_SLACK_ENABLED -e GORA_SLACK_BOT_TOKEN \
+            -e GORA_SLACK_CHANNEL -e GITHUB_ACTIONS -e GITHUB_TRIGGERING_ACTOR \
+            "$IMAGE" reconcile "$@"

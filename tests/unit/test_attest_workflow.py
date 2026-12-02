@@ -82,7 +82,6 @@ IDENTITY = "https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs
 # The pipeline's one image, by digest and by no tag, is tests/unit/test_candidate.py's
 # PIPELINE_IMAGE: the image of v0.6.1-rc, which candidate.yml and this workflow both name.
 SUBJECT = "ghcr.io/gora-tools/gora"
-ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 CHECKOUT = "actions/checkout@"
 PROJECT = "github.com/gora-tools/gora"
 ENVIRONMENT = "gora-attest"
@@ -711,8 +710,8 @@ def attest_problems_of(p: Parsed) -> list[str]:
         return [f"attest: {len(found)} steps of actions/attest, not one"]
     step = found[0]
     bad = []
-    if step["uses"] != ATTEST_ACTION:
-        bad.append(f"attest: the action is {step['uses']}, not {ATTEST_ACTION}")
+    if not PINNED.fullmatch(str(step["uses"])):
+        bad.append(f"attest: the action is {step['uses']}, not pinned by commit")
     if json.dumps(step.get("with"), sort_keys=True) != json.dumps(ATTEST_INPUTS, sort_keys=True):
         bad.append(f"attest: the inputs are {step.get('with')!r}, not {ATTEST_INPUTS!r}")
     if step.get("if") != ATTEST_IF:
@@ -1034,6 +1033,12 @@ def _checkout_line(text: str) -> str:
         f"      - uses: {_pin(text, 'actions/checkout')}\n"
         "        with:\n          persist-credentials: false\n"
     )
+
+
+def _the_action_at_a_short_commit(text: str) -> str:
+    """The pin of `actions/attest` found by its form, with its commit cut to seven characters."""
+    commit = _pin(text, "actions/attest").split(" ")[0]
+    return _replace(commit, commit[:-33])(text)
 
 
 CALL_PERMISSIONS = (
@@ -1474,13 +1479,13 @@ DEFECTS: list[Defect] = [
     (
         "the-action-by-a-tag",
         "attest",
-        _replace(f"{ATTEST_ACTION} # v4.2.2", "actions/attest@v4 # v4.2.2"),
+        _found(lambda t: _replace(_pin(t, "actions/attest"), "actions/attest@v4 # v4.2.2")),
         ["attest"],
     ),
     (
-        "the-action-at-another-commit",
+        "the-action-at-a-short-commit",
         "attest",
-        _replace(ATTEST_ACTION, ATTEST_ACTION[:-1] + "7"),
+        _the_action_at_a_short_commit,
         ["attest"],
     ),
     (
@@ -1921,9 +1926,9 @@ def test_a_defect_is_found_by_the_check_it_is_for(
     assert set(names(problems(broken))) == set(found)
 
 
-# Every pin but the attester's own: that commit is a fact of this file, a pull request moves it,
-# and the statement that holds it is a value of the test.
-REPINNED = re.compile(r"(?<!actions/attest)@[0-9a-f]{40} # v[\w.]+")
+# Every pin, the attester's own included: a pin is a fact of the file, which Dependabot moves,
+# and no statement of the test holds its commit.
+REPINNED = re.compile(r"@[0-9a-f]{40} # v[\w.]+")
 
 
 @pytest.mark.parametrize(
@@ -1934,8 +1939,8 @@ def test_every_defect_is_found_whatever_the_pins(
     target: str, text: Callable[[str], str], found: list[str]
 ) -> None:
     """A defect finds the pins in the text it changes and copies none: with every action pin of
-    every file but `actions/attest` another commit and another version, it applies and is found
-    by its own checks."""
+    every file, `actions/attest` included, another commit and another version, it applies and is
+    found by its own checks."""
     real = _real()
     other = Files(**{f.name: REPINNED.sub(OTHER_PIN, getattr(real, f.name)) for f in fields(Files)})
     assert other.candidate != real.candidate

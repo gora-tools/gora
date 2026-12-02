@@ -56,11 +56,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "candidate.yml"
 ATTEST_WORKFLOW = ROOT / ".github" / "workflows" / "attest.yml"
+STAGE_LOOP_WORKFLOW = ROOT / ".github" / "workflows" / "stage-loop.yml"
 
 # The pipeline's one image, by digest and by no tag: the image of v0.6.1-rc, registered on e85d224
-# (the merge of #221) by run 46812282117. candidate.yml and attest.yml each name exactly it.
+# (the merge of #221) by run 46812282117. candidate.yml, attest.yml and stage-loop.yml each name
+# exactly it, and stage-loop.yml names its version, which a state file records as the GORA that
+# wrote it (the image does not carry it, L9).
 IMAGE_DIGEST = "sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8"
 PIPELINE_IMAGE = f"ghcr.io/gora-tools/gora@{IMAGE_DIGEST}"
+PIPELINE_VERSION = "0.6.1-rc"
 # The jobs that hold the App's key, and the one command each runs from the image.
 KEY_JOBS = ("changes", "register")
 ASK_COMMAND = '"$IMAGE" changes'
@@ -1687,12 +1691,17 @@ def _attest() -> str:
 
 
 def test_the_pipeline_jobs_run_one_gora_image_by_digest() -> None:
-    """candidate.yml and attest.yml each name exactly the pipeline's image, by digest and by no
-    tag, and the jobs that hold the App's key run their commands from it with `docker run`."""
+    """candidate.yml, attest.yml and stage-loop.yml each name exactly the pipeline's image, by
+    digest and by no tag, the jobs that hold the App's key run their commands from it with
+    `docker run`, and stage-loop.yml names the version of that image beside it."""
     assert re.fullmatch(r"ghcr\.io/gora-tools/gora@sha256:[0-9a-f]{64}", PIPELINE_IMAGE)
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-rc", PIPELINE_VERSION)
     assert image_problems(_load(_real())) == []
     assert workflow_image_problems("attest.yml", _load(_attest())) == []
+    stage_loop = _load(STAGE_LOOP_WORKFLOW.read_text(encoding="utf-8"))
     assert _load(_real())["env"] == _load(_attest())["env"] == {"IMAGE": PIPELINE_IMAGE}
+    assert stage_loop["env"]["IMAGE"] == PIPELINE_IMAGE
+    assert stage_loop["env"]["GORA_VERSION"] == PIPELINE_VERSION
 
 
 def test_nothing_of_the_checkout_runs_in_a_job_that_holds_the_app_key() -> None:

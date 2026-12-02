@@ -27,8 +27,8 @@ name: Candidate
 # the token of `changes` reads, and the token of `register` reads and creates tags in this one
 # repository. tests/unit/test_candidate.py and tests/unit/test_candidate_register.py hold that
 # the token reaches each command from the step that mints it, and from nowhere else.
-# rehearsal.yml mints one too, for a write to gora-tools/gora-sandbox alone, until the
-# Milestone 3 exit.
+# stage-loop.yml mints one too, in its job `reconcile`, for `gora reconcile`; and rehearsal.yml,
+# for a write to gora-tools/gora-sandbox alone, until the Milestone 3 exit.
 #
 # The risk this accepts: the App's private key can create version and state tags and write
 # gora/* branches, and every step of the jobs `changes` and `register` can read it, because the
@@ -38,11 +38,12 @@ name: Candidate
 # `gora register` is the only place this file names the token of Actions, but the permission
 # reaches every step of the job through `github.token`, the default `token` input of its
 # actions (the clone keeps none: its checkout persists no credential). What the jobs run is the
-# GORA image by digest, the pipeline's one image (`IMAGE` below, the same as attest.yml's), two
-# actions pinned by commit, and an environment that only main reaches. The checkout is data: it
-# is mounted read-only into the container and nothing of it runs, no script, no `make`, no `uv`,
-# no local action. A change of GORA's code reaches the pipeline only when a reviewed pull request
-# moves the digest in both files (ADR-024 section 9). The risk ends when the key moves to a
+# GORA image by digest, the pipeline's one image (`IMAGE` below, the same as attest.yml's and
+# stage-loop.yml's), two actions pinned by commit, and an environment that only main reaches. The
+# checkout is data: it is mounted read-only into the container and nothing of it runs, no script,
+# no `make`, no `uv`, no local action. A change of GORA's code reaches the pipeline only when a
+# reviewed pull request moves the digest in the three files that name it, this one, attest.yml and
+# stage-loop.yml (ADR-024 section 9). The risk ends when the key moves to a
 # signer and the jobs hold none (ADR-023 section 11).
 #
 # The job `changes` never uses the token of Actions: no `github.token`, no

@@ -21,8 +21,9 @@ name: Attest
 # Why the image is named by digest here, and not by what `prod` holds: until `prod` holds a version
 # of GORA, the pipeline runs the digest its workflow names (ADR-024 section 9). It is the
 # pipeline's one image, the same as candidate.yml's, whose jobs `changes` and `register` run their
-# commands from it; a pull request moves it in both files, and the pull request is a change of
-# gate files. The workflow signs only what GORA computes: the
+# commands from it, and stage-loop.yml's, whose job `reconcile` runs `gora reconcile` from it; a
+# pull request moves it in the three files, and the pull request is a change of gate files. The
+# workflow signs only what GORA computes: the
 # artifact is `gora`, the project `github.com/gora-tools/gora` and the head the commit that ran it,
 # literals and the run's own context, never values of the caller (ADR-027 section 7).
 #

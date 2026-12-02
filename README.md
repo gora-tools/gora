@@ -46,7 +46,8 @@ Under active development. The model is decided; what is built and what is not ye
 milestones are in [ADR-009](docs/adr/0009-mvp-scope-and-milestones.md). GORA's own release files
 are `release-policy.yaml`, `artifacts/gora/artifact.yaml` and `.github/CODEOWNERS` (ADR-026
 section 16); no stage holds a version of GORA yet: the first state file is the first promotion
-of `0.2.1-rc` into `dev`. CI is the gate every change passes, on native `linux/amd64` and
+into `dev`, of the newest eligible candidate; candidates registered before `attest.yml` carry no
+verification summary and are never eligible. CI is the gate every change passes, on native `linux/amd64` and
 `linux/arm64`; `make verify` runs the checks of its `check` and `test` jobs locally, and
 `make docker-smoke` builds and checks the image ([TESTING.md](TESTING.md)).
 
@@ -59,9 +60,9 @@ not from a default location. A secret is set by whoever starts the process, neve
 | --- | --- | --- |
 | `GORA_GITHUB_ORG` | GitHub organisation (declared; no command reads it yet) | `gora-tools` |
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
-| `GORA_GITHUB_TOKEN` | An installation token (`ghs_`). In CI, for `gora changes` and `gora register`, GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one. For `gora summary`, in the job of `attest.yml`, the run's `GITHUB_TOKEN` with `contents: read`, for its read. A token of a user account is refused; a secret, never printed | unset |
+| `GORA_GITHUB_TOKEN` | An installation token (`ghs_`). In CI, for `gora changes` and `gora register`, GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one. For `gora reconcile`, GORA's App's, made by the job `reconcile` of `stage-loop.yml` for that command, with `contents: write`, `pull-requests: write`, `statuses: write` and `metadata: read`, for its reads and its writes of a promotion. For `gora summary`, in the job of `attest.yml`, the run's `GITHUB_TOKEN` with `contents: read`, for its read. A token of a user account is refused; a secret, never printed | unset |
 | `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
-| `GORA_GITHUB_APP_ID` | GORA's App's id on the host, a positive integer, read only for the approval guard of `gora reconcile`: it opens a promotion into an `approval` stage only while the host requires GORA's status `gora` from that App. It is not a second source of the id: on GitHub its value comes only from the environment variable `GORA_APP_ID` of the environment `gora`, which gora-infra writes from the App's declaration (`${{ vars.GORA_APP_ID }}` in the workflow that will run the command), and no other variable on GitHub holds it. Unset or empty, no `approval` stage is opened; an `auto` stage needs neither | unset |
+| `GORA_GITHUB_APP_ID` | GORA's App's id on the host, a positive integer, read only for the approval guard of `gora reconcile`: it opens a promotion into an `approval` stage only while the host requires GORA's status `gora` from that App. It is not a second source of the id: on GitHub its value comes only from the environment variable `GORA_APP_ID` of the environment `gora`, which gora-infra writes from the App's declaration (`${{ vars.GORA_APP_ID }}` in `stage-loop.yml`, the workflow that runs the command), and no other variable on GitHub holds it. Unset or empty, no `approval` stage is opened; an `auto` stage needs neither | unset |
 | `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (`gora reconcile` posts the promotion pull request and the merged promotion) | `false` |
 | `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (`gora reconcile` reads it) | unset |
 | `GORA_SLACK_CHANNEL` | Channel id notifications are posted to (`gora reconcile` reads it) | unset |
@@ -79,15 +80,19 @@ current directory, never searched for and never fetched into. The token is an in
 `.github/workflows/candidate.yml`, each for its own command: `changes` on every push to `main`,
 narrowed to read, and `register` on each push that is a candidate of `gora`, for `gora` alone
 with `contents: write` and `metadata: read`, so that `gora register` can create the rc tag
-(ADR-022 section 14, ADR-023 section 11); `gora summary` runs in CI in the one job of
+(ADR-022 section 14, ADR-023 section 11); the job `reconcile` of
+`.github/workflows/stage-loop.yml` makes one of its own for `gora reconcile`, for `gora` alone
+with `contents: write`, `pull-requests: write`, `statuses: write` and `metadata: read`;
+`gora summary` runs in CI in the one job of
 `.github/workflows/attest.yml`, the attester's, whose token is the run's own `GITHUB_TOKEN` with
 `contents: read`, set as `GORA_GITHUB_TOKEN` in the env of the steps that run it (ADR-022
 section 14). GORA refuses a token of a user account and reads no `GITHUB_TOKEN` by that name.
 Any installation token passes, the `GITHUB_TOKEN` of Actions included when it is set as
 `GORA_GITHUB_TOKEN`: GORA does not tell its App's token from another (ADR-022 section 14). What
 holds the boundary is where the token comes from: in `candidate.yml` it is the output of the step
-that makes the App's token, in each of the two jobs, and in `attest.yml` it is `${{ github.token }}`,
-and tests of the two files hold that. A token
+that makes the App's token, in each of the two jobs, and so it is in the job `reconcile` of
+`stage-loop.yml`, and in `attest.yml` it is `${{ github.token }}`, and tests of the three files
+hold that. A token
 exists only in CI, so the jobs run only on `main`, `changes` on every push since the merge of
 #184. In a workflow the project is a literal, `GORA_PROJECT: github.com/<owner>/<name>`:
 `${{ github.repository }}` has no host and keeps the host's case.
@@ -95,8 +100,10 @@ exists only in CI, so the jobs run only on `main`, `changes` on every push since
 promotion pull request, keeps it on the head of `main`, posts GORA's status `gora` and enables
 the code host's auto-merge, with `GORA_GITHUB_TOKEN` as GORA's App (ADR-022 section 14); with
 `--dry-run` it writes nothing. It reads `GORA_GITHUB_APP_ID`, `GORA_VERSION` (a state file
-records the GORA that wrote it, so a run that writes needs one) and the Slack settings. No
-workflow runs it yet.
+records the GORA that wrote it, so a run that writes needs one) and the Slack settings.
+`.github/workflows/stage-loop.yml` runs it from the pipeline's image by digest, on `main`, at
+the end of each Candidate run, on a status of a verification the policy names, every 30 minutes
+and on a person's dispatch.
 `gora register` without `--dry-run` also needs `GORA_REGISTRY_TOKEN` for the registry tag it
 adds to the digest: a registry write is made with the pipeline token of the release repository
 (L22), which `candidate.yml` sets from `${{ github.token }}` in the env of the step that runs

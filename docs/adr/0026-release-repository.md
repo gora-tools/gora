@@ -15,6 +15,7 @@
 **Amended:** 2026-11-29 — the refusal of a builder's source ref other than `main` is built in the evidence check
 **Amended:** 2026-11-30 — registration runs that check and writes the rc tag
 **Amended:** 2026-12-01 — `evidence.vsa` is the SHA-256 of the VSA's DSSE payload
+**Amended:** 2026-12-02 — the first state file is the newest eligible candidate's
 
 ---
 
@@ -760,8 +761,9 @@ that run those checks, never GORA's own App, whose status is the gate.
 - **It starts the layout empty.** The pull request that adds `release-policy.yaml`,
   `artifacts/gora/artifact.yaml` and `.github/CODEOWNERS` also deletes `release-manifest.yaml`,
   whose history stays in Git. No entry is carried over: the v0.1 entries record versions GORA
-  never registered (ADR-024 section 9), and the first state file is the first promotion of
-  `0.2.1-rc` into `dev`, with its evidence. GORA's code for v0.1 and the published v0.1 schema
+  never registered (ADR-024 section 9), and the first state file is the first promotion into
+  `dev`, of the newest eligible candidate, with its evidence; candidates registered before
+  `attest.yml` carry no verification summary and are never eligible. GORA's code for v0.1 and the published v0.1 schema
   are removed with it.
 - **It meets L25 as any project does.** The maintainer owns every path of the policy and opens every
   pull request to it, the ones agents prepare included, so each change is decided by the
