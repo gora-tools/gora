@@ -85,7 +85,7 @@ JOBS = {"guard", "reconcile"}
 EXPECTED_TRIGGERS = {
     "workflow_run": {"workflows": ["Candidate"], "types": ["completed"], "branches": ["main"]},
     "status": None,
-    "schedule": [{"cron": "*/30 * * * *"}],
+    "schedule": [{"cron": "17,47 * * * *"}],
     "workflow_dispatch": None,
 }
 HELD = ("IMAGE", "GORA_VERSION")
@@ -1014,10 +1014,10 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     ("no-status", _replace("  status:\n", ""), ["triggers"]),
     (
         "no-periodic-run",
-        _replace('  schedule:\n    - cron: "*/30 * * * *"\n', ""),
+        _replace('  schedule:\n    - cron: "17,47 * * * *"\n', ""),
         ["triggers"],
     ),
-    ("another-cron", _replace("*/30 * * * *", "0 3 * * *"), ["triggers"]),
+    ("another-cron", _replace("17,47 * * * *", "0 3 * * *"), ["triggers"]),
     ("no-person", _replace("  workflow_dispatch:\n", ""), ["triggers"]),
     (
         "another-workflow",

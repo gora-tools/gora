@@ -1,6 +1,6 @@
 # ADR-015: Slack Connector (notifications & commands)
 
-**Status:** Accepted; the notifier and the adapter are built, and `gora reconcile` posts the promotion pull request it opens (`Promotion PR for <version> to <stage>`) and the promotion merged on `main` (`Promoted <version> to <stage>`), each with `Image: <image>@<digest>` (step 3 of the Milestone 3 exit, whose item 5 requires it, ADR-009); no other command posts (`gora register` posts nothing), and nothing runs `gora reconcile` yet; commands pending
+**Status:** Accepted; the notifier and the adapter are built, and `gora reconcile` posts the promotion pull request it opens (`Promotion PR for <version> to <stage>`) and the promotion merged on `main` (`Promoted <version> to <stage>`), each with `Image: <image>@<digest>` (step 3 of the Milestone 3 exit, whose item 5 requires it, ADR-009); no other command posts (`gora register` posts nothing), and `stage-loop.yml` runs `gora reconcile`; commands pending
 **Date:** 2026-07-07
 **Amended:** 2026-10-02 — the detail names the image of the digest (ADR-003)
 **Amended:** 2026-10-04 — commands take the CLI's words; approvals on the code host (ADR-023)

@@ -839,9 +839,9 @@ registry tag on the digest.
   `repository:<path>:pull,push` with HTTP Basic authentication (a constant user name, `gora`,
   and the token as the password: the Docker registry token protocol GHCR serves); the token GHCR
   answers is checked as a read's is and is the `Bearer` credential of the requests after it.
-  The token endpoint's `401` and `403` carry no words of the reads'. Not measured: that GHCR
-  answers that exchange for a workflow's `GITHUB_TOKEN`; the first live run of the job
-  `register` is the proof. Its setting is `GORA_REGISTRY_TOKEN`, read by
+  The token endpoint's `401` and `403` carry no words of the reads'. Measured: GHCR answers that
+  exchange for a workflow's `GITHUB_TOKEN`; the job `register` has written the registry tag of
+  every candidate since `0.2.1-rc`. Its setting is `GORA_REGISTRY_TOKEN`, read by
   `gora.adapters.registries.registry_tagger` alone, checked when the factory is called.
 
 *Enforcement class:* `test` — `tests/unit/test_registry.py`, on answers recorded from GHCR for
