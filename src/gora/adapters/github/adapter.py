@@ -74,6 +74,7 @@ from gora.domain.release.tags import NOT_A_VERSION_TAG, Tag, is_version_tag
 
 NOT_A_NUMBER = "number is not a positive 64-bit integer"
 NOT_A_STRING = "a field is not a string"
+NOT_A_NODE_ID = "node_id is not 1 to 255 printable ASCII characters"
 NOT_A_BOOLEAN = "a field is not a boolean"
 NOT_AN_INTEGER = "a field is not a non-negative 64-bit integer"
 NOT_THE_PULL_REQUEST = "the answer names another pull request than the one asked"
@@ -100,6 +101,7 @@ PAGED_ANSWER = "the answer has a Link header, and the endpoint returns every mat
 # as "unknown", since the host's text is not trusted to hold no token.
 _VERIFICATION_REASON = re.compile(r"[a-z_]{1,64}")
 _PRINTABLE_LINE = re.compile(r"[ -~]*")
+_NODE_ID = re.compile(r"[\x21-\x7e]{1,255}")
 NOT_THE_TAG_NAME = "the tag object's name is not the one sent"
 NOT_THE_TAG_COMMIT = "the tag object's commit is not the one sent"
 NOT_THE_TAG_MESSAGE = "the tag object's message is not the one sent"
@@ -659,7 +661,7 @@ class GitHubAdapter:
             head_sha=_object_name(_object(data["head"])),
             base=_text(_object(data["base"])["ref"]),
             title=_text(data["title"]),
-            node_id=_text(data["node_id"]),
+            node_id=_node_id(data["node_id"]),
         )
 
 
@@ -725,6 +727,14 @@ def _object(value: Any) -> dict[str, Any]:
 def _text(value: Any) -> str:
     if not isinstance(value, str):
         raise UnexpectedError(NOT_A_STRING)
+    return value
+
+
+def _node_id(value: Any) -> str:
+    """A pull request's global id, which a GraphQL call names: 1 to 255 printable ASCII
+    characters other than space. The value is never echoed."""
+    if not (isinstance(value, str) and _NODE_ID.fullmatch(value)):
+        raise UnexpectedError(NOT_A_NODE_ID)
     return value
 
 

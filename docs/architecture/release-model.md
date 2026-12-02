@@ -719,8 +719,11 @@ built yet, and how the gap is held until it is:
   reconciliation, and GORA's status is required by no ruleset, so the laws L14, L15, L16 and L24
   are as their rows say. `gora reconcile [--head COMMIT] [--status-context CONTEXT] [--dry-run]`
   runs once over every declared artifact. It opens GORA's promotion PR into the first stage with
-  the newest registered candidate (`auto`) or the oldest one newer than what the stage holds
-  (`approval`), from the branch `gora/promote/<stage>/<artifact>`, checks the evidence again by
+  the newest eligible candidate newer than what the stage holds (`auto`), a candidate that is
+  not eligible skipped while it is not (an older eligible one is taken, and the pair is blocked
+  when none is), and a check that cannot complete trying no older one, or with the oldest
+  candidate newer than what the stage holds (`approval`), from the branch
+  `gora/promote/<stage>/<artifact>`, checks the evidence again by
   the code `gora summary` runs and finds the VSA of the policy's attester, writes the state file
   with a commit the host verifies, posts GORA's status `gora` as pending, enables the host's
   auto-merge with the squash message GORA sets and reads it back, then posts the status as

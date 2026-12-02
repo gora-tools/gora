@@ -17,9 +17,13 @@ first stage and an artifact, each step only after the one before:
    merge-queue mode is not built (ADR-023 section 12).
 2. Any rejection of the artifact blocks it: reading rejections is not built, and the loop stops
    rather than promote past one.
-3. The candidate. Into an ``auto`` stage the newest registered candidate, into an ``approval``
-   stage the oldest registered candidate newer than what the stage holds (L24); none newer than
-   the stage holds is ``in-sync``. What the stage holds is its state file at the head of ``main``.
+3. The candidate. Into an ``auto`` stage the newest eligible candidate newer than what the stage
+   holds, tried newest first: one whose rc tag does not read or whose evidence does not pass (step
+   6) is skipped while it is not eligible, so an older eligible one is taken, and with none
+   eligible the pair is blocked; a check that cannot complete tries no older candidate. Into an
+   ``approval`` stage the oldest registered candidate newer than what the stage holds (L24), and
+   while it is not eligible the stage is blocked. None newer than the stage holds is ``in-sync``.
+   What the stage holds is its state file at the head of ``main``.
 4. The approval guard. The rules of ``main`` must require the status ``gora`` bound to GORA's App
    (``app_id``), or nothing is opened into an ``approval`` stage: auto-merge would merge it on the
    other checks alone.
@@ -115,6 +119,7 @@ NO_REQUIRED_STATUS = (
 NO_APP_ID = (
     "GORA_GITHUB_APP_ID is not set: GORA's App is unknown, so an approval stage is not opened"
 )
+NO_ELIGIBLE = "no offered version is eligible: "
 PERSON_CLOSED = "a person closed the pull request of this promotion, and the loop does not open it"
 NO_VSA = (
     "no verification summary is signed for this policy digest and level: the evidence is not "
@@ -418,32 +423,42 @@ def _promote(run: _Run, artifact: str, stage: v1alpha1.Stage) -> Pair:
         raise _StopError(REJECTED)
 
     held = _held(run.tree, name, artifact)
-    tag = _choose(_candidates(run, model), held, stage.gate)
-    if tag is None:
+    candidates = _candidates(run, model)
+    offered = sorted(v for v in candidates if held is None or v > held)
+    if not offered:
         return Pair(stage=name, artifact=artifact, outcome="in-sync")
-    chosen = _read_tag(run, artifact, model, tag)
 
-    if stage.gate == "approval":
+    approval = stage.gate == "approval"
+    chosen: _Candidate | None = None
+    if approval:
+        # The oldest offered version, whether or not it is eligible (L24).
+        chosen = _read_tag(run, artifact, model, candidates[offered[0]])
         _approval_guard(run)
 
     branch = promotion.branch(name, artifact)
     found = run.promotions.find_open_pull_request(branch)
-    state: v1alpha1.StageState | None = None
     if found is not None:
-        # An open pull request is kept (L14): its promotion is the one its branch names.
+        # An open pull request is kept (L14): its promotion is the one its branch names, and no
+        # other candidate's tag or evidence is read.
         state = _branch_state(run, name, artifact, branch)
-    else:
-        _not_closed_by_a_person(run, branch, name, artifact, chosen)
-
-    try:
-        if state is not None:
+        try:
             chosen = _registered(run, artifact, model, state.spec.version, state.spec.digest)
+            wanted = Promotion(name, artifact, chosen.version, chosen.digest)
+            content = _eligible(run, artifact, model, declared, wanted, chosen)
+        except _IneligibleError as stop:
+            _close(run, found, stop.closed_for)
+            raise
+    elif approval:
+        assert chosen is not None
+        _not_closed_by_a_person(run, branch, name, artifact, chosen)
         wanted = Promotion(name, artifact, chosen.version, chosen.digest)
         content = _eligible(run, artifact, model, declared, wanted, chosen)
-    except _IneligibleError as stop:
-        if found is not None:
-            _close(run, found, stop.closed_for)
-        raise
+    else:
+        chosen, content = _newest_eligible(
+            run, name, artifact, model, declared, [candidates[v] for v in reversed(offered)]
+        )
+        _not_closed_by_a_person(run, branch, name, artifact, chosen)
+        wanted = Promotion(name, artifact, chosen.version, chosen.digest)
 
     if found is not None and _current(run, wanted, found, branch, content):
         return _finish(run, model, wanted, "current", found, found.head_sha, "verified")
@@ -471,13 +486,33 @@ def _candidates(run: _Run, model: v1alpha1.Artifact) -> dict[Version, str]:
     return found
 
 
-def _choose(candidates: dict[Version, str], held: Version | None, gate: str) -> str | None:
-    """The tag to promote: into an ``auto`` stage the newest, into an ``approval`` stage the
-    oldest newer than what the stage holds (L24); none when the stage holds the newest."""
-    newer = sorted(v for v in candidates if held is None or v > held)
-    if not newer:
-        return None
-    return candidates[newer[-1] if gate == "auto" else newer[0]]
+def _newest_eligible(
+    run: _Run,
+    stage: str,
+    artifact: str,
+    model: v1alpha1.Artifact,
+    declared: files.ReleaseFile,
+    tags: list[str],
+) -> tuple[_Candidate, str]:
+    """Into an ``auto`` stage, the newest eligible candidate and the content of its state file:
+    ``tags`` are the offered rc tags, newest first, each read and checked at most once, and the
+    first that reads and passes is taken. One that does not is skipped while it is not eligible;
+    with none eligible the pair is blocked for the reason of the newest. An error that is not the
+    candidate's own propagates, so no older candidate is tried (§4: a check that cannot complete
+    is not a failure)."""
+    first: _StopError | None = None
+    for tag in tags:
+        try:
+            chosen = _read_tag(run, artifact, model, tag)
+            wanted = Promotion(stage, artifact, chosen.version, chosen.digest)
+            content = _eligible(run, artifact, model, declared, wanted, chosen)
+        except _StopError as stop:
+            if first is None:
+                first = stop
+            continue
+        return chosen, content
+    assert first is not None
+    raise _StopError(f"{NO_ELIGIBLE}{first.reason}")
 
 
 def _registered(

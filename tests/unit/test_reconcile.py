@@ -36,7 +36,10 @@ from gora.services import summary as summary_service
 from gora.services.candidacy import SEPARATE_SHAPE
 from gora.services.notifier import Notifier
 from gora.services.reconcile import Reconciliation
-from tests.audit_fakes import (
+from tests.integration.test_changes import PROJECT, History
+from tests.integration.test_git_adapter import GIT
+from tests.integration.test_identifiers_against_git import hermetic_git_env
+from tests.reconcile_fakes import (
     GORA_APP,
     OTHER_APP,
     WRITES,
@@ -44,9 +47,6 @@ from tests.audit_fakes import (
     FakePromotions,
     rules,
 )
-from tests.integration.test_changes import PROJECT, History
-from tests.integration.test_git_adapter import GIT
-from tests.integration.test_identifiers_against_git import hermetic_git_env
 from tests.registration_fakes import (
     AttesterVerifier,
     FakeHost,
@@ -621,7 +621,11 @@ def test_no_verification_summary_blocks_the_promotion(world: World) -> None:
 
     found = world.run()
 
-    assert (first(found).outcome, first(found).reason) == ("blocked", loop.NO_VSA)
+    # An auto stage with no eligible candidate says so, and why the newest is not.
+    assert (first(found).outcome, first(found).reason) == (
+        "blocked",
+        f"{loop.NO_ELIGIBLE}{loop.NO_VSA}",
+    )
     assert writes_of(world) == []
     assert world.poster.posted == []
 
@@ -710,7 +714,113 @@ def test_an_index_revision_that_is_not_the_rc_tag_s_commit_is_not_eligible(world
 
     found = world.run()
 
-    assert (first(found).outcome, first(found).reason) == ("blocked", loop.NOT_THE_TAG_COMMIT)
+    assert (first(found).outcome, first(found).reason) == (
+        "blocked",
+        f"{loop.NO_ELIGIBLE}{loop.NOT_THE_TAG_COMMIT}",
+    )
+
+
+DIGEST3 = "sha256:" + "7c" * 32
+
+
+def test_an_auto_stage_skips_a_newer_candidate_that_is_not_eligible(world: World) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2, attested=False)
+
+    found = world.run()
+
+    pair = first(found)
+    assert (pair.outcome, pair.version, pair.digest) == ("opened", "0.1.0-rc", DIGEST1)
+    fake = world.promotions
+    commit = fake.commits[fake.branches[BRANCH]]
+    assert commit.content == world.state_text("0.1.0-rc", DIGEST1)
+    assert promotion.trailer(Promotion("dev", "api", "0.1.0-rc", DIGEST1)) in commit.message
+
+    # The older one is held now, no pull request is open and the newer one gains its summary:
+    # the loop keeps no state, and takes it.
+    world.merge()
+    fake.open.clear()
+    fake.closed.clear()
+    world.attest(DIGEST2)
+
+    again = world.run()
+
+    assert (first(again).outcome, first(again).version, first(again).digest) == (
+        "opened",
+        "0.2.0-rc",
+        DIGEST2,
+    )
+
+
+def test_an_auto_stage_with_no_eligible_candidate_is_blocked(world: World) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    world.indexes[DIGEST2] = index_bytes(world.c[3])  # the newest: not its tag's commit
+    world.attached[DIGEST1] = []  # the older: no summary
+
+    found = world.run()
+
+    assert (first(found).outcome, first(found).reason) == (
+        "blocked",
+        "no offered version is eligible: " + loop.NOT_THE_TAG_COMMIT,
+    )
+    assert writes_of(world) == []
+    assert world.poster.posted == []
+
+
+def test_a_check_that_cannot_complete_tries_no_older_candidate(world: World) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    asked: list[str] = []
+
+    def failing(image: str) -> Any:
+        asked.append(image)
+        raise RegistryError("the registry did not answer")
+
+    with pytest.raises(RegistryError):
+        world.run(registry=failing)
+
+    assert len(asked) == 1  # the newest's evidence was the only one read
+    assert writes_of(world) == []
+    assert "tag v0.1.0-rc" not in world.host.calls
+
+
+def test_a_person_closing_the_newest_eligible_promotion_opens_no_older_one(world: World) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    assert first(world.run()).version == "0.2.0-rc"
+    fake = world.promotions
+    fake.person_closes(BRANCH)
+    before = len(fake.calls)
+
+    found = world.run()
+
+    assert (first(found).outcome, first(found).reason) == ("blocked", loop.PERSON_CLOSED)
+    assert [c for c in fake.calls[before:] if c.split(" ")[0] in WRITES] == []
+
+
+def test_an_approval_stage_is_blocked_while_its_oldest_offered_version_is_not_eligible(
+    approval: World,
+) -> None:
+    approval.add_candidate("0.2.0-rc", 5, DIGEST2)
+    approval.attached[DIGEST1] = []  # the oldest offered has no summary; the newer has one
+
+    found = approval.run()
+
+    assert (first(found).outcome, first(found).reason) == ("blocked", loop.NO_VSA)
+    assert writes_of(approval) == []
+
+
+def test_an_open_promotion_is_rechecked_without_checking_another_candidate(
+    world: World, evidence: StubEvidence
+) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    assert first(world.run()).version == "0.2.0-rc"
+    world.add_candidate("0.3.0-rc", 7, DIGEST3, attested=False)
+    checked = len(evidence.calls)
+    read = len(world.host.calls)
+
+    found = world.run()
+
+    assert (first(found).outcome, first(found).version) == ("current", "0.2.0-rc")
+    assert [call["digest"] for call in evidence.calls[checked:]] == [DIGEST2]
+    assert [c for c in world.host.calls[read:] if c.startswith("tag v")] == ["tag v0.2.0-rc"]
 
 
 # --- 7. the commit ----------------------------------------------------------------
