@@ -566,8 +566,10 @@ def test_the_script_names_one_repository_and_takes_no_other() -> None:
 # --- the workflow: the token's narrowing -----------------------------------------------------
 
 TOKEN_ACTION = "actions/create-github-app-token@"
+CLIENT_LINE = "          client-id: ${{ vars.GORA_APP_CLIENT_ID }}\n"
+APP_ID_LINE = "          app-id: ${{ vars.GORA_APP_ID }}\n"
 EXPECTED_INPUTS = {
-    "app-id": "${{ vars.GORA_APP_ID }}",
+    "client-id": "${{ vars.GORA_APP_CLIENT_ID }}",
     "private-key": "${{ secrets.GORA_APP_PRIVATE_KEY }}",
     "owner": "gora-tools",
     "repositories": "gora-sandbox",
@@ -607,6 +609,15 @@ def test_the_workflow_makes_the_token_once_and_narrowed_to_the_sandbox() -> None
     assert token_problems(_real()) == []
 
 
+def test_the_rehearsal_token_is_minted_by_client_id() -> None:
+    """The one token step takes the App's client ID, and nothing in the file names `app-id` or
+    the variable GORA_APP_ID."""
+    (step,) = _token_steps(_real())
+    assert step["with"]["client-id"] == "${{ vars.GORA_APP_CLIENT_ID }}"
+    assert "app-id" not in step["with"]
+    assert not re.search(r"(?<![\w-])app-id(?![\w-])|GORA_APP_ID", _real())
+
+
 DEFECTS: list[tuple[str, Callable[[str], str]]] = [
     ("repositories-gora", lambda t: t.replace("repositories: gora-sandbox", "repositories: gora")),
     (
@@ -632,6 +643,8 @@ DEFECTS: list[tuple[str, Callable[[str], str]]] = [
             "permission-metadata: read\n          skip-token-revoke: true\n",
         ),
     ),
+    ("app-id-back", lambda t: t.replace(CLIENT_LINE, APP_ID_LINE)),
+    ("both-inputs", lambda t: t.replace(CLIENT_LINE, f"{CLIENT_LINE}{APP_ID_LINE}")),
     ("no-token-step", lambda t: t.replace("actions/create-github-app-token@", "actions/other@")),
     ("the-key-from-elsewhere", lambda t: t.replace("secrets.GORA_APP_PRIVATE_KEY", "secrets.KEY")),
 ]

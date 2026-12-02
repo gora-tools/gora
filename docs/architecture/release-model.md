@@ -656,8 +656,8 @@ built yet, and how the gap is held until it is:
   `.github/workflows/attest.yml`, whose identity `attest.yml@refs/heads/main` is the attester
   `gora-attest` of `release-policy.yaml`, called by the job `attest` of `candidate.yml` after
   `register`, with the digest `build` made. Its one job, in the environment `gora-attest`, which
-  holds no secret, runs `gora summary` from the image of `v0.4.0-rc` by digest (ADR-024 section
-  9), signs the predicate it prints with `actions/attest` (keyless, the public Sigstore
+  holds no secret, runs `gora summary` from the image of `v0.6.1-rc` by digest, the pipeline's
+  one image (ADR-024 section 9), signs the predicate it prints with `actions/attest` (keyless, the public Sigstore
   instance, its own identity), pushes it to the digest, behind the referrers fallback tag as
   cosign's bundles are, and asks `gora summary` again, which must answer `present`. Its
   `GITHUB_TOKEN` holds `contents: read`, `packages: write`, `id-token: write` and
@@ -777,14 +777,19 @@ built yet, and how the gap is held until it is:
   section 9); the API route of `gora changes`, since the server holds no clone and the Git
   adapter reads a full local clone only (ADR-006). The job that runs `gora changes` is built: the job
   `changes` of `.github/workflows/candidate.yml` runs on every push to `main`, in the environment
-  `gora`, makes the App's installation token narrowed to read (ADR-022 section 14) and asks
-  `gora changes --output json`
+  `gora`, makes the App's installation token narrowed to read (ADR-022 section 14), by the App's
+  client ID, and asks `gora changes --output json` from the pipeline's one image, the image of
+  `v0.6.1-rc` by digest, with the checkout mounted read-only as data and nothing of the checkout
+  run (ADR-024 section 9; the job `register` runs its command the same way),
   with the pushed commit as the head (`--head`): the history and the declarations are those of
   the pushed commit, a merge after the checkout changes nothing, and the tags are read live. The
   L1 check of `gora changes` refuses nothing there, so L1 is held by the job `guard` and, at
   registration, by the builder's certificate (ADR-026 section 9). The job `build` of that
   workflow then calls `build.yml` for the artifact the answer names, on a push, with no App
-  token, no environment and no secret of its own. The job `register` then runs `gora register`
+  token, no environment and no secret of its own. The job `register` then runs `gora register`,
+  from that image by digest, with the checkout mounted read-only as data and the runner's
+  `GITHUB_ACTIONS` and `GITHUB_TRIGGERING_ACTOR` handed to the container by name for the
+  journal's actor,
   on the digest `build` made, at the pushed commit, as the App with a token of its own for
   `gora` alone with `contents: write` and `metadata: read`, and with the run's own token and
   the job's `packages: write` as `GORA_REGISTRY_TOKEN` (L22), each set in the command's step
@@ -798,8 +803,12 @@ built yet, and how the gap is held until it is:
   the merge that switches the write on, and a person reads it. A live run of `gora changes` is in CI only, as the App, and the first one is on `main`
   after the merge that adds the job; until it has run, the proof of `gora changes` is the
   hermetic suite, answers recorded from the real host and the end-to-end test on GORA's own
-  history with a fake host, and a test of the workflow's file (`tests/unit/test_candidate.py`).
-  GORA does not tell its App's token from another installation token, by decision (ADR-022
+  history with a fake host, and a test of the workflow's file (`tests/unit/test_candidate.py`),
+  which runs the command step against a stand-in for `docker`. A change of workflows is no
+  input of `gora`, so the merge that moves a workflow to the image is no candidate: its own
+  Candidate run runs `changes` from the image, and `build`, `register` and `attest` are
+  skipped; the next candidate's run is the first proof of `register` and `attest` on that image,
+  and a person reads both. GORA does not tell its App's token from another installation token, by decision (ADR-022
   section 14): the boundary is where the token comes from, which the jobs `changes` and
   `register` decide, each for its own token, and the tests of their file hold (the token reaches
   the command from the step that makes it); the core still passes any installation token. The
@@ -845,7 +854,8 @@ built yet, and how the gap is held until it is:
   runner, not one GORA makes for the operation. The workflows of this repository that mint an
   App token are two: `candidate.yml`, once for the whole job `changes`, narrowed to read, and
   once for the whole job `register`, which writes the tag; and, until the Milestone 3 exit,
-  `rehearsal.yml`, for a write to `gora-tools/gora-sandbox` alone, started by a person.
+  `rehearsal.yml`, for a write to `gora-tools/gora-sandbox` alone, started by a person. Each
+  makes it by the App's client ID (`vars.GORA_APP_CLIENT_ID`), never by its numeric id.
 - The server's hardening and its verification of inbound requests are decided, not built (ADR-019
   section 5): a signature checked before a body is parsed, the Pod Security Standard `restricted`
   with a read-only root file system, no Kubernetes API token, a NetworkPolicy that denies by

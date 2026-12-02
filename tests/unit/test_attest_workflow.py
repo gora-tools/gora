@@ -71,15 +71,16 @@ from tests.unit.test_candidate import (
     ANY_GITHUB_TOKEN,
     DUMPS_ENV,
     ECHOES_TOKEN,
+    IMAGE_DIGEST,
     OTHER_PIN,
+    PIPELINE_IMAGE,
     TRACE,
 )
 
 ATTEST_PATH = WORKFLOWS / "attest.yml"
 IDENTITY = "https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main"
-# The image of v0.4.0-rc, registered on 06c4da3 by run 46577588078: by digest, and by no tag.
-IMAGE_DIGEST = "sha256:8e219ccff14ae1cef18ae0c4fdc14497ad81f3e7b6e0d41dafa2ac4316d2c950"
-PIPELINE_IMAGE = f"ghcr.io/gora-tools/gora@{IMAGE_DIGEST}"
+# The pipeline's one image, by digest and by no tag, is tests/unit/test_candidate.py's
+# PIPELINE_IMAGE: the image of v0.6.1-rc, which candidate.yml and this workflow both name.
 SUBJECT = "ghcr.io/gora-tools/gora"
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 CHECKOUT = "actions/checkout@"
@@ -610,8 +611,9 @@ def clone_problems(p: Parsed) -> list[str]:
 
 
 def image_problems(p: Parsed) -> list[str]:
-    """The one image is the literal of the workflow's env, the image of v0.4.0-rc by digest and
-    by no tag; nothing else sets it, no other reference to GHCR but its repository (the subject),
+    """The one image is the literal of the workflow's env, the image of v0.6.1-rc by digest and
+    by no tag, the same as candidate.yml's; nothing else sets it, no other reference to GHCR but
+    its repository (the subject),
     and `docker` runs in the two steps that run `gora summary` and nowhere else."""
     bad = []
     if p.attest.get("env") != {"IMAGE": PIPELINE_IMAGE}:
