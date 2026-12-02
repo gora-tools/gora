@@ -1,7 +1,12 @@
-"""The GORA command line: ``gora version``, ``gora changes``, ``gora register`` and
-``gora summary``.
+"""The GORA command line: ``gora version``, ``gora changes``, ``gora register``, ``gora summary``
+and ``gora reconcile``.
 
-The other commands of release-model section 11 are decided, not built. ``gora register`` writes
+The other commands of release-model section 11 are decided, not built. ``gora reconcile`` is one
+run of the stage loop, for the first stage: it opens GORA's promotion pull request, keeps it on the
+head of ``main``, posts GORA's status and enables the host's auto-merge, and checks the commit of
+``main`` a pipeline pushed. It attaches the journal as ``gora register`` does, unless it is a dry
+run or a run for GORA's own status, which does nothing; its exit codes are ``register``'s, with 1
+also for a problem found after the run is done. ``gora register`` writes
 the rc tag of a verified candidate, then its registry tag; with ``--dry-run`` it computes the
 registration and writes nothing. It is GORA's first command that writes, and the journal is
 attached before anything else it does (ADR-017, failure policy rule 1): right after the parser,
@@ -39,7 +44,7 @@ from typer import _click
 from typer._click.exceptions import NoSuchOption, UsageError
 from typer.core import TyperCommand, TyperGroup
 
-from gora.adapters.code_hosts import check_repository, code_host, tag_writer
+from gora.adapters.code_hosts import check_repository, code_host, promotion_host, tag_writer
 from gora.adapters.ghcr import RegistryError
 from gora.adapters.git import GitError
 from gora.adapters.github import GitHubError
@@ -51,10 +56,12 @@ from gora.build_info import build_info
 from gora.config.settings import Settings, get_settings
 from gora.domain.evidence.provenance import EvidenceError
 from gora.domain.release.candidates import RefusedError
-from gora.domain.release.identifiers import DIGEST, NAME, SOURCE_COMMIT
+from gora.domain.release.identifiers import DIGEST, NAME, SOURCE_COMMIT, VERSION
 from gora.domain.release_repository.tree import InvalidReleaseTreeError
 from gora.services import changes as service
+from gora.services import reconcile as loop
 from gora.services import registration, summary
+from gora.services.notifier import build_notifier
 from gora.text import visible
 
 NO_PROJECT = "no project: pass -p/--project, or set GORA_PROJECT"
@@ -528,20 +535,25 @@ def _register(
 
 
 def _report_unrecorded(
-    journal: Attached | None, *, completed: bool, rc_tag_made: bool = False
+    journal: Attached | None,
+    *,
+    completed: bool,
+    rc_tag_made: bool = False,
+    what: str = "registration",
 ) -> None:
     """The events the journal could not record, after a statement of whether the registration
-    completed (ADR-017, failure policy rules 2 and 3), or, when it stopped after the rc tag,
-    that the rc tag is made and the registry tag is not: one JSON line each, in order."""
+    (or, for ``what``, the run) completed (ADR-017, failure policy rules 2 and 3), or, when it
+    stopped after the rc tag, that the rc tag is made and the registry tag is not: one JSON line
+    each, in order."""
     if journal is None or not journal.journal.unrecorded:
         return
     missed = journal.journal.unrecorded
     if rc_tag_made:
         state = "the rc tag is made and the registry tag is not"
     elif completed:
-        state = "the registration completed"
+        state = f"the {what} completed"
     else:
-        state = "the registration did not complete"
+        state = f"the {what} did not complete"
     _print(
         f"{state}; {len(missed)} events were not recorded in the audit journal",
         err=True,
@@ -678,6 +690,208 @@ def summary_command(
         predicate = found.predicate.model_dump(mode="json", by_alias=True)
         for line in json.dumps(predicate, ensure_ascii=True, indent=2).split("\n"):
             _print(f"  {line}")
+
+
+NO_VERSION = (
+    "GORA_VERSION is not a version: a state file records the GORA that wrote it, so nothing is "
+    "written"
+)
+# What a dry run writes into no file: the version a promotion would record, when none is set.
+DRY_RUN_VERSION = "0.0.0"
+
+
+@app.command("reconcile", cls=_Command)
+def reconcile_command(
+    ctx: typer.Context,
+    head: Annotated[
+        str | None,
+        typer.Option(
+            metavar="COMMIT",
+            help=(
+                "The commit of main whose merge is checked: a full object name the caller has "
+                "(in CI, the pushed commit). The release files are read at the head of main as "
+                "the code host gives it."
+            ),
+        ),
+    ] = None,
+    status_context: Annotated[
+        str | None,
+        typer.Option(
+            metavar="CONTEXT",
+            help=(
+                "The context of the status event that started the run: the run acts only for a "
+                "verification of a stage that the policy names, as STAGE/ARTIFACT/NAME, and "
+                "never for gora, GORA's own status."
+            ),
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Compute the run and write nothing: no commit, no pull request, no journal.",
+        ),
+    ] = False,
+    output: Annotated[
+        str,
+        typer.Option(
+            metavar="text|json",
+            help="text: one line for each artifact and stage; json: the body of the API.",
+        ),
+    ] = Output.TEXT,
+) -> None:
+    """Run the stage loop once: open, keep current and check GORA's promotion pull requests.
+
+    For each artifact, in the first stage of the policy, opens the promotion pull request of the
+    candidate the stage takes, keeps an open one on the head of main, posts GORA's status gora
+    and enables the code host's auto-merge, which merges; a later stage is not built. With
+    --head, checks that the commit of main is a promotion GORA's trailers agree with. Writes
+    only as GORA's App, with GORA_GITHUB_TOKEN; with --dry-run nothing is written. A status
+    event that is not a verification of a stage, and gora, are ignored. Exit 0 for a run done,
+    blocked and in-sync pairs included; 1 for a refusal, a failure or a problem found; 2 for a
+    usage error; 3 for a run done whose events the journal could not all record.
+    """
+    if output not in set(Output):
+        raise _ShownUsageError(NO_OUTPUT, ctx)
+    # GORA's own status starts a run (its token starts workflows), which does nothing: no read,
+    # no write and no journal.
+    if status_context is not None and loop.ignored_context(status_context):
+        _show_reconciliation(
+            loop.Reconciliation(outcome="ignored", head=None, merged=None, pairs=()), output
+        )
+        return
+    journal = None if dry_run else _attach_journal(ctx)
+    try:
+        _reconcile(
+            ctx,
+            head=head,
+            status_context=status_context,
+            dry_run=dry_run,
+            output=output,
+            journal=journal,
+        )
+    finally:
+        if journal is not None:
+            journal.detach()
+
+
+def _reconcile(
+    ctx: typer.Context,
+    *,
+    head: str | None,
+    status_context: str | None,
+    dry_run: bool,
+    output: str,
+    journal: Attached | None,
+) -> None:
+    """The run, with the journal attached unless it is a dry run (``journal`` None)."""
+    if head is not None and SOURCE_COMMIT.problem(head) is not None:
+        raise _ShownUsageError(f"--head {SOURCE_COMMIT.rule}", ctx)
+    if status_context is not None:
+        try:
+            loop.check_context(status_context)
+        except ValueError as error:
+            raise _ShownUsageError(f"--status-context: {error}", ctx) from None
+    settings = _settings(ctx)
+    given: str | None = ctx.obj
+    if given is None and not settings.project:
+        raise _ShownUsageError(NO_PROJECT, ctx)
+    project = given if given is not None else settings.project
+    written_by = build_info().version
+    if not VERSION.is_valid(written_by):
+        if not dry_run:
+            _print(NO_VERSION, err=True)
+            raise typer.Exit(1)
+        written_by = DRY_RUN_VERSION
+    try:
+        audit = AuditLogger(CLI_ACTOR if journal is None else actor(os.environ))
+    except ValueError as error:
+        _print(str(error), err=True)
+        raise typer.Exit(1) from None
+    try:
+        host = code_host(project, settings)
+        promotions = promotion_host(project, settings, audit=audit)
+    except ValueError as error:
+        # The factories' messages are value-free but for a host they have already made visible.
+        raise _ShownUsageError(str(error), ctx) from None
+    notifier = None if dry_run else build_notifier(settings)
+    try:
+        found = loop.reconcile(
+            project=project,
+            head=head,
+            status_context=status_context,
+            dry_run=dry_run,
+            host=host,
+            promotions=promotions,
+            root=os.getcwd(),
+            git=settings.git,
+            registry=registry,
+            verifier=SigstoreVerifier(),
+            clock=clock,
+            audit=audit,
+            written_by=written_by,
+            app_id=settings.github_app_id,
+            notifier=notifier,
+        )
+    except InvalidReleaseTreeError as error:
+        for problem in error.problems:
+            _print(str(problem), err=True)
+        _report_unrecorded(journal, completed=False, what="run")
+        raise typer.Exit(1) from None
+    except (
+        RefusedError,
+        registration.RegistrationError,
+        summary.SummaryError,
+        GitError,
+        GitHubError,
+        RegistryError,
+    ) as error:
+        _print(str(error), err=True)
+        _report_unrecorded(journal, completed=False, what="run")
+        raise typer.Exit(1) from None
+    _show_reconciliation(found, output)
+    for channel in found.posted:
+        _print(f"slack: posted to {channel}", err=output == Output.JSON)
+    if notifier is not None and notifier.skipped is not None:
+        _print(notifier.skipped, err=True)
+    for warning in found.warnings:
+        _print(warning, err=True)
+    for issue in found.problems:
+        _print(issue, err=True)
+    unrecorded = journal is not None and journal.journal.unrecorded
+    if unrecorded:
+        _report_unrecorded(journal, completed=True, what="run")
+    if found.problems:
+        raise typer.Exit(1)
+    if unrecorded:
+        raise typer.Exit(3)
+
+
+def _show_reconciliation(found: loop.Reconciliation, output: str) -> None:
+    """The answer on standard output: the API's body, or one line for each pair."""
+    if output == Output.JSON:
+        # ASCII JSON as it is, as in ``gora changes``.
+        typer.echo(
+            json.dumps(found.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":"))
+        )
+        return
+    if found.outcome == "ignored":
+        _print("ignored")
+        return
+    _print(f"head: {found.head}")
+    if found.merged is not None:
+        _print(f"merged: {found.merged.commit} ({found.merged.outcome})")
+    for pair in found.pairs:
+        line = f"{pair.stage}/{pair.artifact}: {pair.outcome}"
+        if pair.version is not None:
+            line += f" {pair.version} {pair.digest}"
+        if pair.pull_request is not None:
+            line += f" #{pair.pull_request.number} {pair.pull_request.url}"
+        if pair.signature is not None:
+            line += f" ({pair.signature})"
+        if pair.reason is not None:
+            line += f": {pair.reason}"
+        _print(line)
 
 
 if __name__ == "__main__":

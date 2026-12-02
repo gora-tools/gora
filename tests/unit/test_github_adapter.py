@@ -27,14 +27,32 @@ REPO = "owner/repo"
 COMMIT = "c0" * 20
 OTHER_COMMIT = "d1" * 20
 
+# The commit a pull request's branch is at, and the host's global id of a pull request.
+HEAD_SHA = "e5" * 20
+NODE_ID = "PR_kwDOA1b2c3"
+BRANCH = "gora/promote/dev/gora"
+
 _PULL_REQUEST = {
     "number": 7,
+    "node_id": NODE_ID,
     "html_url": "u",
     "state": "open",
-    "head": {"ref": "feature"},
+    "head": {"ref": "feature", "sha": HEAD_SHA},
     "base": {"ref": "main"},
     "title": "t",
 }
+
+
+PULL_REQUEST = PullRequest(
+    number=7,
+    url="u",
+    state="open",
+    head=BRANCH,
+    head_sha=HEAD_SHA,
+    base="main",
+    title="t",
+    node_id=NODE_ID,
+)
 
 
 class _CapturingAudit(AuditLogger):
@@ -154,9 +172,10 @@ def test_create_pull_request_audited() -> None:
             201,
             json={
                 "number": 7,
+                "node_id": NODE_ID,
                 "html_url": "https://github.com/owner/repo/pull/7",
                 "state": "open",
-                "head": {"ref": "feature"},
+                "head": {"ref": "feature", "sha": HEAD_SHA},
                 "base": {"ref": "main"},
                 "title": "Promote",
             },
@@ -167,6 +186,7 @@ def test_create_pull_request_audited() -> None:
 
     assert isinstance(pr, PullRequest)
     assert pr.number == 7
+    assert (pr.node_id, pr.head_sha) == (NODE_ID, HEAD_SHA)
     assert pr.url == "https://github.com/owner/repo/pull/7"
     assert pr.state == "open"
     assert audit.events[0]["action"] == "github.create_pull_request"
@@ -178,14 +198,7 @@ def test_get_pull_request_status() -> None:
         assert request.url.path == f"/repos/{REPO}/pulls/7"
         return httpx2.Response(
             200,
-            json={
-                "number": 7,
-                "html_url": "u",
-                "state": "merged",
-                "head": {"ref": "feature"},
-                "base": {"ref": "main"},
-                "title": "t",
-            },
+            json={**_PULL_REQUEST, "state": "merged"},
         )
 
     pr = _adapter(handler).get_pull_request_status(7)
@@ -207,16 +220,7 @@ def test_find_open_pull_request() -> None:
         assert request.url.params["state"] == "open"
         return httpx2.Response(
             200,
-            json=[
-                {
-                    "number": 5,
-                    "html_url": "u",
-                    "state": "open",
-                    "head": {"ref": "feature"},
-                    "base": {"ref": "main"},
-                    "title": "t",
-                }
-            ],
+            json=[{**_PULL_REQUEST, "number": 5}],
         )
 
     def none(request: httpx2.Request) -> httpx2.Response:
@@ -252,6 +256,20 @@ OPERATIONS = {
     "create_pull_request": lambda a: a.create_pull_request("b", "main", "t", "body"),
     "get_pull_request_status": lambda a: a.get_pull_request_status(7),
     "create_tag": lambda a: a.create_tag("v1.2.0-rc", COMMIT, "gora 1.2.0-rc\n"),
+    # The stage loop's writes and reads (``gora reconcile``).
+    "create_tree": lambda a: a.create_tree(COMMIT, "state/dev/gora.yaml", "x"),
+    "create_commit": lambda a: a.create_commit("m", COMMIT, OTHER_COMMIT),
+    "write_branch": lambda a: a.write_branch(BRANCH, COMMIT),
+    "post_status": lambda a: a.post_status(COMMIT, "pending", "d"),
+    "enable_auto_merge": lambda a: a.enable_auto_merge(PULL_REQUEST, "h", "b"),
+    "close_pull_request": lambda a: a.close_pull_request(7, "r"),
+    "auto_merge": lambda a: a.auto_merge(PULL_REQUEST),
+    "closed_pull_request": lambda a: a.closed_pull_request(BRANCH),
+    "branch_rules": lambda a: a.branch_rules("main"),
+    "commit_tree": lambda a: a.commit_tree(COMMIT),
+    "compare": lambda a: a.compare("main", BRANCH),
+    "file_at": lambda a: a.file_at("state/dev/gora.yaml", "main"),
+    "commit_statuses": lambda a: a.commit_statuses(COMMIT),
 }
 
 
@@ -270,7 +288,7 @@ def test_a_transport_error_becomes_github_error(
         OPERATIONS[operation](adapter)
 
     message = str(info.value)
-    assert f"/repos/{REPO}/" in message  # names the operation
+    assert f"/repos/{REPO}/" in message or " /graphql " in message  # names the operation
     assert message.endswith(f" failed: {error.__name__}")  # and nothing httpx2 wrote
     assert SENTINEL not in message
     assert "?" not in message  # no query string
@@ -461,7 +479,8 @@ def test_a_content_path_that_would_leave_its_path_is_a_caller_s_error_and_sends_
 
 
 def test_the_adapter_has_exactly_these_public_methods() -> None:
-    """L15: GORA's adapter has no merge operation, and none enables auto-merge.
+    """L15: GORA's adapter has no merge operation. Enabling the host's auto-merge is not a merge:
+    the host merges, when its rules are met (release-model section 4, ADR-022 section 7).
 
     The list is written out. A method added, renamed or removed is a red test and a reviewed
     edit of this list.
@@ -469,25 +488,35 @@ def test_the_adapter_has_exactly_these_public_methods() -> None:
     public = [name for name in dir(GitHubAdapter) if not name.startswith("_")]
 
     assert public == [
+        "auto_merge",
+        "branch_rules",
+        "close_pull_request",
+        "closed_pull_request",
         "commit_file",
+        "commit_statuses",
+        "commit_tree",
+        "compare",
         "create_branch",
+        "create_commit",
         "create_pull_request",
         "create_tag",
+        "create_tree",
+        "enable_auto_merge",
+        "file_at",
         "find_open_pull_request",
         "get_pull_request_status",
+        "post_status",
+        "write_branch",
     ]
+    assert not [name for name in public if "merge" in name and name not in AUTO_MERGE]
+
+
+# The two methods that name auto-merge: one enables the host's request, one reads it back.
+AUTO_MERGE = ("auto_merge", "enable_auto_merge")
 
 
 # One body that every write can read its answer from.
-_WRITE_RESPONSE = {
-    "commit": {"sha": COMMIT},
-    "number": 7,
-    "html_url": "u",
-    "state": "open",
-    "head": {"ref": "feature"},
-    "base": {"ref": "main"},
-    "title": "t",
-}
+_WRITE_RESPONSE = {"commit": {"sha": COMMIT}, **_PULL_REQUEST}
 
 
 def _sent(call: Callable[[GitHubAdapter], object]) -> list[tuple[str, str, dict[str, Any]]]:
@@ -547,9 +576,10 @@ def _pull_request_json(**fields: str | None) -> bytes:
     """A pull request as the host sends it; a field is its raw JSON, and None leaves it out."""
     values: dict[str, str | None] = {
         "number": "7",
+        "node_id": f'"{NODE_ID}"',
         "html_url": '"u"',
         "state": '"open"',
-        "head": '{"ref": "feature"}',
+        "head": f'{{"ref": "feature", "sha": "{HEAD_SHA}"}}',
         "base": '{"ref": "main"}',
         "title": '"t"',
     }
@@ -608,6 +638,10 @@ BAD_FIELDS = {
     "head-a-string": {"head": '"feature"'},
     "head-without-ref": {"head": "{}"},
     "head-ref-a-number": {"head": '{"ref": 5}'},
+    "head-without-sha": {"head": '{"ref": "feature"}'},
+    "head-sha-not-a-commit": {"head": '{"ref": "feature", "sha": "abc"}'},
+    "no-node_id": {"node_id": None},
+    "node_id-a-number": {"node_id": "5"},
     "no-base": {"base": None},
     "base-null": {"base": "null"},
     "base-without-ref": {"base": '{"name": "main"}'},
@@ -1342,3 +1376,785 @@ def test_sandbox_a_rulesets_422_on_a_deletion_is_a_github_error_of_the_same_form
     assert str(info.value) == (
         f"DELETE {path} -> 422: Repository rule violations found Cannot delete this tag"
     )
+
+
+# --- the stage loop's writes and reads (``gora reconcile``) ----------------------------------
+
+TREE = "b3" * 20
+PARENT = "ba" * 20
+REFS = f"/repos/{REPO}/git/refs"
+MATCHING = f"/repos/{REPO}/git/matching-refs/heads/{BRANCH}"
+
+
+class _Routes:
+    """GitHub as a table: ``(method, path)`` to the body it answers, or to a function of the
+    request's JSON body. Every request is kept, with its parsed body."""
+
+    def __init__(self, routes: dict[tuple[str, str], Any]) -> None:
+        self.routes = routes
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content) if request.content else {}
+        key = (request.method, request.url.path)
+        self.requests.append((*key, body))
+        answer = self.routes.get(key)
+        if answer is None:
+            return httpx2.Response(404, json={"message": "Not Found"})
+        if callable(answer):
+            answer = answer(body)
+        if isinstance(answer, httpx2.Response):
+            return answer
+        return httpx2.Response(200, json=answer)
+
+    def adapter(self, audit: AuditLogger | None = None) -> GitHubAdapter:
+        return _adapter(self, audit)
+
+    @property
+    def sent(self) -> list[tuple[str, str]]:
+        return [(method, path) for method, path, _ in self.requests]
+
+
+def _ref(sha: str, name: str = BRANCH) -> dict[str, Any]:
+    return {"ref": f"refs/heads/{name}", "object": {"type": "commit", "sha": sha}}
+
+
+def _commit_answer(body: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    made: dict[str, Any] = {
+        "sha": COMMIT,
+        "tree": {"sha": body["tree"]},
+        "parents": [{"sha": parent} for parent in body["parents"]],
+        "verification": {"verified": True, "reason": "valid"},
+    }
+    return made | changes
+
+
+def test_create_tree_sends_a_base_and_one_file_and_is_audited() -> None:
+    routes = _Routes({("POST", f"/repos/{REPO}/git/trees"): {"sha": TREE}})
+    audit = _CapturingAudit()
+
+    made = routes.adapter(audit).create_tree(PARENT, "state/dev/gora.yaml", "content: 1\n")
+
+    assert made == TREE
+    assert routes.requests == [
+        (
+            "POST",
+            f"/repos/{REPO}/git/trees",
+            {
+                "base_tree": PARENT,
+                "tree": [
+                    {
+                        "path": "state/dev/gora.yaml",
+                        "mode": "100644",
+                        "type": "blob",
+                        "content": "content: 1\n",
+                    }
+                ],
+            },
+        )
+    ]
+    assert audit.events[0]["action"] == "github.create_tree"
+    assert audit.events[0]["details"]["tree"] == TREE
+    assert "content: 1" not in json.dumps(audit.events)
+
+
+@pytest.mark.parametrize("path", ["", "..", "a/../b", "a//b", "/a"])
+def test_a_tree_path_that_would_leave_its_path_is_refused_before_any_request(path: str) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError, match="a part of a path must not be empty"):
+        routes.adapter().create_tree(PARENT, path, "x")
+
+    assert routes.requests == []
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "E5" * 20])
+def test_a_tree_or_a_parent_that_is_no_object_name_is_refused_before_any_request(sha: str) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError, match="git object name"):
+        routes.adapter().create_tree(sha, "state/dev/gora.yaml", "x")
+    with pytest.raises(ValueError, match="git object name"):
+        routes.adapter().create_commit("m", TREE, sha)
+
+    assert routes.requests == []
+
+
+def test_create_commit_sends_a_message_a_tree_and_one_parent_and_nothing_else() -> None:
+    """No author, no committer and no signature: GitHub then attributes the commit to the App and
+    signs it (ADR-023 section 8)."""
+    path = f"/repos/{REPO}/git/commits"
+    routes = _Routes({("POST", path): _commit_answer})
+    audit = _CapturingAudit()
+
+    made = routes.adapter(audit).create_commit(
+        "promote(dev): gora 0.1.0-rc\n\ntrailer", TREE, PARENT
+    )
+
+    assert (made.sha, made.verified, made.reason) == (COMMIT, True, "valid")
+    assert routes.requests == [
+        (
+            "POST",
+            path,
+            {
+                "message": "promote(dev): gora 0.1.0-rc\n\ntrailer",
+                "tree": TREE,
+                "parents": [PARENT],
+            },
+        )
+    ]
+    sent = routes.requests[0][2]
+    assert not {"author", "committer", "signature"} & set(sent)
+    event = audit.events[0]
+    assert event["action"] == "github.create_commit"
+    assert event["details"]["verified"] is True
+    assert "trailer" not in json.dumps(audit.events)
+
+
+def test_a_commit_the_host_does_not_verify_is_returned_with_its_reason() -> None:
+    answer = {"verification": {"verified": False, "reason": "unsigned"}}
+    routes = _Routes(
+        {("POST", f"/repos/{REPO}/git/commits"): lambda b: _commit_answer(b, **answer)}
+    )
+
+    made = routes.adapter().create_commit("m", TREE, PARENT)
+
+    assert (made.verified, made.reason) == (False, "unsigned")
+
+
+def test_a_reason_that_is_not_a_word_is_shown_as_unknown() -> None:
+    reason = {"verification": {"verified": False, "reason": "ghs_-sentinel in the host's words"}}
+    routes = _Routes(
+        {("POST", f"/repos/{REPO}/git/commits"): lambda b: _commit_answer(b, **reason)}
+    )
+
+    assert routes.adapter().create_commit("m", TREE, PARENT).reason == "unknown"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sha": "c"},
+        {"tree": {"sha": OTHER_COMMIT}},
+        {"parents": []},
+        {"parents": [{"sha": OTHER_COMMIT}]},
+        {"parents": [{"sha": PARENT}, {"sha": OTHER_COMMIT}]},
+        {"verification": None},
+        {"verification": {"reason": "valid"}},
+        {"verification": {"verified": "true", "reason": "valid"}},
+        {"verification": {"verified": True}},
+    ],
+)
+def test_a_commit_answer_that_is_not_the_one_asked_for_is_a_github_error(
+    change: dict[str, Any],
+) -> None:
+    routes = _Routes(
+        {("POST", f"/repos/{REPO}/git/commits"): lambda b: _commit_answer(b, **change)}
+    )
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter(audit).create_commit("m", TREE, PARENT)
+
+    assert audit.events == []
+
+
+def test_write_branch_creates_an_absent_branch() -> None:
+    routes = _Routes({("GET", MATCHING): [], ("POST", REFS): lambda b: _ref(b["sha"])})
+    audit = _CapturingAudit()
+
+    assert routes.adapter(audit).write_branch(BRANCH, COMMIT) == "created"
+
+    assert routes.sent == [("GET", MATCHING), ("POST", REFS)]
+    assert routes.requests[1][2] == {"ref": f"refs/heads/{BRANCH}", "sha": COMMIT}
+    assert audit.events[0]["details"]["outcome"] == "created"
+
+
+def test_write_branch_moves_a_branch_that_is_elsewhere_with_force() -> None:
+    ref = f"/repos/{REPO}/git/refs/heads/{BRANCH}"
+    routes = _Routes(
+        {("GET", MATCHING): [_ref(OTHER_COMMIT)], ("PATCH", ref): lambda b: _ref(b["sha"])}
+    )
+    audit = _CapturingAudit()
+
+    assert routes.adapter(audit).write_branch(BRANCH, COMMIT) == "updated"
+
+    assert routes.sent == [("GET", MATCHING), ("PATCH", ref)]
+    assert routes.requests[1][2] == {"sha": COMMIT, "force": True}
+    assert audit.events[0]["details"]["outcome"] == "updated"
+
+
+def test_write_branch_writes_nothing_when_the_branch_is_at_the_commit() -> None:
+    routes = _Routes({("GET", MATCHING): [_ref(COMMIT), _ref(OTHER_COMMIT, BRANCH + "-x")]})
+    audit = _CapturingAudit()
+
+    assert routes.adapter(audit).write_branch(BRANCH, COMMIT) == "present"
+
+    assert routes.sent == [("GET", MATCHING)]
+    assert audit.events[0]["details"]["outcome"] == "present"
+
+
+@pytest.mark.parametrize(
+    "name", ["main", "feature", "gora", "release/gora/x", "refs/heads/gora/x", "", "GORA/x"]
+)
+def test_a_branch_outside_gora_is_refused_before_any_request_even_to_force(name: str) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError, match="under gora/"):
+        routes.adapter().write_branch(name, COMMIT)
+
+    assert routes.requests == []
+
+
+@pytest.mark.parametrize("name", ["gora/../main", "gora//x", "gora/./x"])
+def test_a_branch_that_would_leave_its_path_is_refused_before_a_write(name: str) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError, match="a part of a path must not be empty"):
+        routes.adapter().write_branch(name, COMMIT)
+
+    assert routes.requests == []
+
+
+def test_a_list_of_branches_with_a_link_header_is_refused() -> None:
+    paged = httpx2.Response(200, json=[], headers={"link": '<https://x>; rel="next"'})
+    routes = _Routes({("GET", MATCHING): paged})
+
+    with pytest.raises(GitHubError, match="Link header"):
+        routes.adapter().write_branch(BRANCH, COMMIT)
+
+    assert routes.sent == [("GET", MATCHING)]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"ref": "refs/heads/gora/other", "object": {"type": "commit", "sha": COMMIT}}, "x"],
+)
+def test_a_ref_answer_that_is_not_the_one_sent_is_a_github_error(answer: Any) -> None:
+    routes = _Routes({("GET", MATCHING): [], ("POST", REFS): answer})
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter(audit).write_branch(BRANCH, COMMIT)
+
+    assert audit.events == []
+
+
+def test_a_branch_list_outside_the_prefix_is_a_github_error() -> None:
+    routes = _Routes({("GET", MATCHING): [_ref(COMMIT, "gora/elsewhere")]})
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter().write_branch(BRANCH, COMMIT)
+
+
+def test_post_status_sends_the_context_gora_and_a_state() -> None:
+    path = f"/repos/{REPO}/statuses/{COMMIT}"
+    routes = _Routes({("POST", path): lambda b: {"state": b["state"], "context": b["context"]}})
+    audit = _CapturingAudit()
+
+    routes.adapter(audit).post_status(COMMIT, "pending", "GORA is preparing this promotion")
+
+    assert routes.requests == [
+        (
+            "POST",
+            path,
+            {
+                "state": "pending",
+                "context": "gora",
+                "description": "GORA is preparing this promotion",
+            },
+        )
+    ]
+    assert audit.events[0]["action"] == "github.post_status"
+    assert audit.events[0]["details"]["context"] == "gora"
+
+
+@pytest.mark.parametrize(
+    ("state", "description"),
+    [("error", "d"), ("", "d"), ("success", ""), ("success", "x" * 141), ("success", "a\nb")],
+)
+def test_a_status_that_is_not_one_of_gora_s_is_refused_before_any_request(
+    state: Any, description: str
+) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError):
+        routes.adapter().post_status(COMMIT, state, description)
+
+    assert routes.requests == []
+
+
+def test_a_status_the_host_made_otherwise_is_a_github_error() -> None:
+    path = f"/repos/{REPO}/statuses/{COMMIT}"
+    routes = _Routes({("POST", path): {"state": "success", "context": "gora"}})
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter().post_status(COMMIT, "pending", "d")
+
+
+def _graphql(handler: Any) -> _Routes:
+    return _Routes({("POST", "/graphql"): handler})
+
+
+def _auto_merge_answer(**request: Any) -> dict[str, Any]:
+    found: dict[str, Any] = {
+        "mergeMethod": "SQUASH",
+        "commitHeadline": "promote(dev): gora 0.1.0-rc (#7)",
+        "commitBody": "Gora-promotion: dev gora 0.1.0-rc sha256:aa",
+    }
+    return {"id": NODE_ID, "autoMergeRequest": found | request}
+
+
+def test_enable_auto_merge_sends_the_input_the_host_takes_and_nothing_else() -> None:
+    routes = _graphql(
+        lambda b: {"data": {"enablePullRequestAutoMerge": {"pullRequest": _auto_merge_answer()}}}
+    )
+    audit = _CapturingAudit()
+
+    routes.adapter(audit).enable_auto_merge(PULL_REQUEST, "headline (#7)", "Gora-promotion: x")
+
+    ((method, path, body),) = routes.requests
+    assert (method, path) == ("POST", "/graphql")
+    assert set(body) == {"query", "variables"}
+    assert body["variables"] == {
+        "input": {
+            "pullRequestId": NODE_ID,
+            "mergeMethod": "SQUASH",
+            "commitHeadline": "headline (#7)",
+            "commitBody": "Gora-promotion: x",
+            "expectedHeadOid": HEAD_SHA,
+        }
+    }
+    assert "enablePullRequestAutoMerge" in body["query"]
+    event = audit.events[0]
+    assert event["action"] == "github.enable_auto_merge"
+    assert "headline" not in json.dumps(event["details"])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"errors": [{"message": "Pull request is in clean status"}], "data": None},
+        {"data": {"enablePullRequestAutoMerge": None}, "errors": []},
+        {},
+        {"data": None},
+        {"data": []},
+        {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"id": "PR_other"}}}},
+        {"data": {"enablePullRequestAutoMerge": {}}},
+        {"data": {"enablePullRequestAutoMerge": None}},
+    ],
+)
+def test_an_enable_that_holds_errors_or_names_another_pull_request_is_a_github_error(
+    answer: dict[str, Any],
+) -> None:
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError) as info:
+        _graphql(lambda b: answer).adapter(audit).enable_auto_merge(PULL_REQUEST, "h", "b")
+
+    assert "Pull request is in clean status" not in str(info.value)
+    assert audit.events == []
+
+
+def test_auto_merge_reads_the_request_back_and_none_when_there_is_none() -> None:
+    asked: list[dict[str, Any]] = []
+
+    def answer(body: dict[str, Any]) -> dict[str, Any]:
+        asked.append(body["variables"])
+        return {"data": {"node": _auto_merge_answer()}}
+
+    read = _graphql(answer).adapter().auto_merge(PULL_REQUEST)
+
+    assert read is not None
+    assert (read.merge_method, read.headline, read.body) == (
+        "SQUASH",
+        "promote(dev): gora 0.1.0-rc (#7)",
+        "Gora-promotion: dev gora 0.1.0-rc sha256:aa",
+    )
+    assert asked == [{"id": NODE_ID}]
+    none = {"data": {"node": {"id": NODE_ID, "autoMergeRequest": None}}}
+    assert _graphql(lambda b: none).adapter().auto_merge(PULL_REQUEST) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"data": {"node": None}},
+        {"data": {"node": {"id": "PR_other", "autoMergeRequest": None}}},
+        {"data": {"node": {"id": NODE_ID}}},
+        {"data": {"node": {"id": NODE_ID, "autoMergeRequest": {"mergeMethod": 5}}}},
+        {"data": {"node": {"id": NODE_ID, "autoMergeRequest": {"mergeMethod": "SQUASH"}}}},
+        {"errors": [{"message": "x"}], "data": {"node": _auto_merge_answer()}},
+    ],
+)
+def test_an_auto_merge_read_that_is_not_the_pull_request_asked_is_a_github_error(
+    answer: dict[str, Any],
+) -> None:
+    with pytest.raises(GitHubError):
+        _graphql(lambda b: answer).adapter().auto_merge(PULL_REQUEST)
+
+
+def test_graphql_is_sent_to_the_one_host_and_the_one_path() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"data": {"node": _auto_merge_answer()}})
+
+    _adapter(handler).auto_merge(PULL_REQUEST)
+
+    (request,) = seen
+    assert str(request.url) == f"{GITHUB_API}/graphql"
+    assert request.method == "POST"
+
+
+def test_close_pull_request_closes_an_open_one_and_records_why() -> None:
+    path = f"/repos/{REPO}/pulls/7"
+    closed = _PULL_REQUEST | {"state": "closed"}
+    routes = _Routes({("GET", path): _PULL_REQUEST, ("PATCH", path): closed})
+    audit = _CapturingAudit()
+
+    assert routes.adapter(audit).close_pull_request(7, "the evidence no longer passes") == "closed"
+
+    assert routes.requests == [("GET", path, {}), ("PATCH", path, {"state": "closed"})]
+    assert audit.events[0]["action"] == "github.close_pull_request"
+    assert audit.events[0]["details"]["reason"] == "the evidence no longer passes"
+
+
+def test_close_pull_request_writes_nothing_for_one_that_is_not_open() -> None:
+    path = f"/repos/{REPO}/pulls/7"
+    routes = _Routes({("GET", path): _PULL_REQUEST | {"state": "closed"}})
+
+    assert routes.adapter().close_pull_request(7, "r") == "present"
+
+    assert routes.sent == [("GET", path)]
+
+
+def test_a_pull_request_that_is_still_open_after_the_close_is_a_github_error() -> None:
+    path = f"/repos/{REPO}/pulls/7"
+    routes = _Routes({("GET", path): _PULL_REQUEST, ("PATCH", path): _PULL_REQUEST})
+    audit = _CapturingAudit()
+
+    with pytest.raises(GitHubError, match="not closed"):
+        routes.adapter(audit).close_pull_request(7, "r")
+
+    assert audit.events == []
+
+
+@pytest.mark.parametrize("reason", ["", "a\nb", "x" * 201, "café"])
+def test_a_reason_that_is_not_one_printable_line_is_refused_before_any_request(
+    reason: str,
+) -> None:
+    routes = _Routes({})
+
+    with pytest.raises(ValueError):
+        routes.adapter().close_pull_request(7, reason)
+
+    assert routes.requests == []
+
+
+def _closed(**changes: Any) -> dict[str, Any]:
+    found = _PULL_REQUEST | {
+        "number": 5,
+        "state": "closed",
+        "body": "Promote gora\n\nGora-promotion: dev gora 0.1.0-rc sha256:aa",
+        "merged_at": None,
+    }
+    return found | changes
+
+
+def test_the_newest_closed_pull_request_of_a_branch_is_one_item_newest_first() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=[_closed()])
+
+    found = _adapter(handler).closed_pull_request(BRANCH)
+
+    assert found is not None
+    assert (found.number, found.merged, found.head_sha) == (5, False, HEAD_SHA)
+    assert found.body.endswith("sha256:aa")
+    (request,) = seen
+    assert dict(request.url.params) == {
+        "head": f"owner:{BRANCH}",
+        "state": "closed",
+        "sort": "created",
+        "direction": "desc",
+        "per_page": "1",
+    }
+
+
+def test_a_closed_pull_request_that_was_merged_says_so_and_none_is_none() -> None:
+    merged = _closed(merged_at="2026-12-01T00:00:00Z", body=None)
+    found = _adapter(lambda r: httpx2.Response(200, json=[merged])).closed_pull_request(BRANCH)
+
+    assert found is not None and found.merged is True and found.body == ""
+    assert _adapter(lambda r: httpx2.Response(200, json=[])).closed_pull_request(BRANCH) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{}, "x", [5], [_closed(merged_at=7)], [_closed(number=True)], [_closed(body=5)]],
+)
+def test_a_list_of_closed_pull_requests_that_is_not_one_is_a_github_error(answer: Any) -> None:
+    with pytest.raises(GitHubError, match="unexpected response"):
+        _adapter(lambda r: httpx2.Response(200, json=answer)).closed_pull_request(BRANCH)
+
+
+def _rules(*rules: dict[str, Any]) -> _Routes:
+    return _Routes({("GET", f"/repos/{REPO}/rules/branches/main"): list(rules)})
+
+
+def _checks(*checks: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "required_status_checks",
+        "parameters": {"required_status_checks": list(checks)},
+    }
+
+
+def test_the_rules_of_a_branch_name_a_merge_queue_and_the_checks_with_their_apps() -> None:
+    routes = _rules(
+        {"type": "deletion"},
+        _checks({"context": "gora", "integration_id": 42}, {"context": "ci"}),
+        {"type": "merge_queue", "parameters": {}},
+    )
+
+    found = routes.adapter().branch_rules("main")
+
+    assert found.merge_queue is True
+    assert [(c.context, c.integration_id) for c in found.required_status_checks] == [
+        ("gora", 42),
+        ("ci", None),
+    ]
+    assert _rules({"type": "deletion"}).adapter().branch_rules("main").merge_queue is False
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [{"type": "required_status_checks"}],
+        [_checks({"integration_id": 1})],
+        [_checks({"context": "gora", "integration_id": "42"})],
+        [_checks({"context": "gora", "integration_id": 0})],
+        [_checks({"context": 5})],
+        [{"type": 5}],
+        ["x"],
+    ],
+)
+def test_rules_that_are_not_the_hosts_form_are_a_github_error(rules: list[Any]) -> None:
+    routes = _Routes({("GET", f"/repos/{REPO}/rules/branches/main"): rules})
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter().branch_rules("main")
+
+
+def test_rules_with_a_link_header_are_refused_as_tag_names_are() -> None:
+    paged = httpx2.Response(200, json=[], headers={"link": '<https://x>; rel="next"'})
+    routes = _Routes({("GET", f"/repos/{REPO}/rules/branches/main"): paged})
+
+    with pytest.raises(GitHubError, match="Link header"):
+        routes.adapter().branch_rules("main")
+
+
+def _comparison_json(**changes: Any) -> dict[str, Any]:
+    found = {
+        "ahead_by": 1,
+        "behind_by": 0,
+        "files": [{"filename": "state/dev/gora.yaml"}],
+        "commits": [
+            {
+                "sha": COMMIT,
+                "commit": {"verification": {"verified": True, "reason": "valid"}},
+                "committer": {"login": "gora-release[bot]"},
+            }
+        ],
+    }
+    return found | changes
+
+
+def test_a_comparison_names_the_commits_ahead_and_behind_and_what_it_changes() -> None:
+    path = f"/repos/{REPO}/compare/main...{BRANCH}"
+    routes = _Routes({("GET", path): _comparison_json()})
+
+    found = routes.adapter().compare("main", BRANCH)
+
+    assert (found.ahead_by, found.behind_by, found.files) == (1, 0, ("state/dev/gora.yaml",))
+    (commit,) = found.commits
+    assert (commit.sha, commit.verified, commit.committer) == (COMMIT, True, "gora-release[bot]")
+    no_login = _comparison_json(commits=[_comparison_json()["commits"][0] | {"committer": None}])
+    routes = _Routes({("GET", path): no_login})
+    assert routes.adapter().compare("main", BRANCH).commits[0].committer is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ahead_by": -1},
+        {"ahead_by": True},
+        {"behind_by": "0"},
+        {"files": [{}]},
+        {"files": "x"},
+        {"commits": [{"sha": "c"}]},
+        {"commits": [{"sha": COMMIT, "commit": {}}]},
+        {"commits": [{"sha": COMMIT, "commit": {"verification": {"verified": "yes"}}}]},
+    ],
+)
+def test_a_comparison_that_is_not_the_hosts_form_is_a_github_error(change: dict[str, Any]) -> None:
+    routes = _Routes(
+        {("GET", f"/repos/{REPO}/compare/main...{BRANCH}"): _comparison_json(**change)}
+    )
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter().compare("main", BRANCH)
+
+
+def test_a_file_at_a_ref_is_decoded_and_must_be_the_file_asked() -> None:
+    path = f"/repos/{REPO}/contents/state/dev/gora.yaml"
+    content = base64.b64encode(b"a: 1\nb: caf\xc3\xa9\n").decode()
+    split = content[:8] + "\n" + content[8:]  # the host breaks its base64 into lines
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "type": "file",
+                "encoding": "base64",
+                "path": "state/dev/gora.yaml",
+                "content": split,
+            },
+        )
+
+    assert _adapter(handler).file_at("state/dev/gora.yaml", BRANCH) == "a: 1\nb: café\n"
+    assert seen[0].url.path == path
+    assert seen[0].url.params["ref"] == BRANCH
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "dir"},
+        {"encoding": "none"},
+        {"path": "state/dev/other.yaml"},
+        {"content": 5},
+        {"content": "!!!"},
+        {"content": base64.b64encode(b"\xff\xfe").decode()},
+    ],
+)
+def test_a_file_answer_that_is_not_the_file_asked_is_a_github_error(change: dict[str, Any]) -> None:
+    answer = {
+        "type": "file",
+        "encoding": "base64",
+        "path": "state/dev/gora.yaml",
+        "content": base64.b64encode(b"x").decode(),
+    } | change
+    routes = _Routes({("GET", f"/repos/{REPO}/contents/state/dev/gora.yaml"): answer})
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        routes.adapter().file_at("state/dev/gora.yaml", BRANCH)
+
+
+def test_the_statuses_of_a_commit_are_listed_as_the_host_lists_them() -> None:
+    path = f"/repos/{REPO}/commits/{COMMIT}/statuses"
+    routes = _Routes(
+        {
+            ("GET", path): [
+                {"context": "gora", "state": "failure"},
+                {"context": "ci", "state": "success"},
+            ]
+        }
+    )
+
+    found = routes.adapter().commit_statuses(COMMIT)
+
+    assert [(s.context, s.state) for s in found] == [("gora", "failure"), ("ci", "success")]
+    refused: list[Any] = [{}, [{"context": "gora"}], [{"context": 5, "state": "x"}], ["x"]]
+    for bad in refused:
+        routes = _Routes({("GET", path): bad})
+        with pytest.raises(GitHubError, match="unexpected response"):
+            routes.adapter().commit_statuses(COMMIT)
+
+
+def test_the_tree_of_a_commit_is_read_and_the_commit_must_be_the_one_asked() -> None:
+    path = f"/repos/{REPO}/git/commits/{COMMIT}"
+    routes = _Routes({("GET", path): {"sha": COMMIT, "tree": {"sha": TREE}}})
+    assert routes.adapter().commit_tree(COMMIT) == TREE
+    other = _Routes({("GET", path): {"sha": OTHER_COMMIT, "tree": {"sha": TREE}}})
+    with pytest.raises(GitHubError, match="unexpected response"):
+        other.adapter().commit_tree(COMMIT)
+
+
+NEW_OPERATIONS = [
+    "create_tree",
+    "create_commit",
+    "write_branch",
+    "post_status",
+    "enable_auto_merge",
+    "close_pull_request",
+    "auto_merge",
+    "closed_pull_request",
+    "branch_rules",
+    "commit_tree",
+    "compare",
+    "file_at",
+    "commit_statuses",
+]
+
+
+@pytest.mark.parametrize("operation", NEW_OPERATIONS)
+def test_a_404_is_the_hosts_error_for_every_new_operation_and_never_an_answer(
+    operation: str,
+) -> None:
+    """GitHub answers 404 for a missing branch as for a repository the token cannot see, so no
+    404 is read as "there is nothing"."""
+    audit = _CapturingAudit()
+    adapter = _adapter(lambda r: httpx2.Response(404, json={"message": "Not Found"}), audit)
+
+    with pytest.raises(GitHubError, match="404"):
+        OPERATIONS[operation](adapter)
+
+    assert audit.events == []
+
+
+READS = ["auto_merge", "closed_pull_request", "branch_rules", "commit_tree", "compare"]
+READS += ["file_at", "commit_statuses"]
+
+
+@pytest.mark.parametrize("operation", NEW_OPERATIONS)
+def test_only_a_write_is_audited(operation: str) -> None:
+    """A read leaves no event, a write leaves its own, whatever the host answers a read with."""
+    every = _Routes(
+        {
+            ("GET", f"/repos/{REPO}/git/commits/{COMMIT}"): {"sha": COMMIT, "tree": {"sha": TREE}},
+            ("GET", f"/repos/{REPO}/pulls/7"): _PULL_REQUEST,
+            ("PATCH", f"/repos/{REPO}/pulls/7"): _PULL_REQUEST | {"state": "closed"},
+            ("GET", f"/repos/{REPO}/pulls"): [],
+            ("GET", f"/repos/{REPO}/rules/branches/main"): [],
+            ("GET", f"/repos/{REPO}/compare/main...{BRANCH}"): _comparison_json(),
+            ("GET", f"/repos/{REPO}/commits/{COMMIT}/statuses"): [],
+            ("GET", MATCHING): [],
+            ("POST", REFS): lambda b: _ref(b["sha"]),
+            ("POST", f"/repos/{REPO}/git/trees"): {"sha": TREE},
+            ("POST", f"/repos/{REPO}/git/commits"): _commit_answer,
+            ("POST", f"/repos/{REPO}/statuses/{COMMIT}"): lambda b: b,
+            ("POST", "/graphql"): lambda b: {
+                "data": {
+                    "node": _auto_merge_answer(),
+                    "enablePullRequestAutoMerge": {"pullRequest": _auto_merge_answer()},
+                }
+            },
+            ("GET", f"/repos/{REPO}/contents/state/dev/gora.yaml"): {
+                "type": "file",
+                "encoding": "base64",
+                "path": "state/dev/gora.yaml",
+                "content": "eA==",
+            },
+        }
+    )
+    audit = _CapturingAudit()
+
+    OPERATIONS[operation](every.adapter(audit))
+
+    assert (audit.events == []) is (operation in READS)

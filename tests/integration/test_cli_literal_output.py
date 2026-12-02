@@ -10,7 +10,8 @@ on either stream, tty or not.
 
 An argument a command does not take is a usage error, exit 2, the argument shown escaped
 (the CLI output contract, #40 and #42), and so is a value of ``gora changes``,
-``gora register`` or ``gora summary`` outside its grammar, refused by its rule and never quoted.
+``gora register``, ``gora summary`` or ``gora reconcile`` outside its grammar, refused by its
+rule and never quoted.
 The group lists ``version`` among its commands. The matrix below runs every hostile value
 through every path a value can reach.
 """
@@ -240,6 +241,17 @@ def test_value_renders_literally(
             ["summary", "api", "--digest", DIGEST, "--head", "{v}"],
             "--head must be a git object name",
         ),
+        # ``gora reconcile``: the parser's own errors and the refusals of its values, which come
+        # before any setting is read and never quote the value. Without ``--dry-run`` the journal
+        # is attached first. Its ``--status-context`` is held beside the command's own tests: a
+        # value of printable ASCII is not refused there.
+        (["reconcile", "--dry-run", "{v}"], EXTRA),
+        (["reconcile", "--x{v}"], "No such option: --x{name}"),
+        (["reconcile", "--dry-run", "--output", "{v}"], OUTPUT),
+        (["reconcile", "--dry-run", "--head", "{v}"], "--head must be a git object name"),
+        (["reconcile", "{v}"], EXTRA),
+        (["reconcile", "--output", "{v}"], OUTPUT),
+        (["reconcile", "--head", "{v}"], "--head must be a git object name"),
     ],
     ids=[
         "extra-argument",
@@ -264,6 +276,13 @@ def test_value_renders_literally(
         "summary-artifact",
         "summary-digest",
         "summary-head",
+        "reconcile-extra-argument",
+        "reconcile-unknown-option",
+        "reconcile-output",
+        "reconcile-head",
+        "reconcile-write-extra-argument",
+        "reconcile-write-output",
+        "reconcile-write-head",
     ],
 )
 @pytest.mark.parametrize(

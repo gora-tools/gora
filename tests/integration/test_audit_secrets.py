@@ -42,9 +42,10 @@ from gora.config.settings import Settings
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.notification import Notification, Span
 from gora.services import registration
+from gora.services.reconcile import record_merge
 from gora.services.registry import RegistryTagMovedError
 from gora.transport.cli.commands import app
-from tests.audit_fakes import Remote, fail_writes, journal_events
+from tests.audit_fakes import BASE_SHA, Remote, fail_writes, journal_events
 from tests.integration.test_changes import DIGEST, PROJECT
 from tests.registration_fakes import FakeHost
 from tests.unit.test_registry import INDEX, INDEX_BYTES, PUSH_SERVED, VERSION, Ghcr
@@ -196,14 +197,23 @@ def run_every_audited_operation(
     registries: list[Ghcr] | None = None,
 ) -> str:
     """The GitHub adapter's create_branch, commit_file, create_pull_request and create_tag (a
-    tag object and its event), Slack's post, the GHCR tagger's ``ghcr.tag`` (created, refused
-    and failed), and ``gora register`` (a tag object, its event and the registration). Returns
-    what the command printed."""
+    tag object and its event), and the stage loop's create_tree, create_commit, write_branch,
+    post_status, enable_auto_merge and close_pull_request, the merge check's event, Slack's
+    post, the GHCR tagger's ``ghcr.tag`` (created, refused and failed), and ``gora register`` (a
+    tag object, its event and the registration). Returns what the command printed."""
     github = remote.github("o/r", GITHUB_SENTINEL)
     github.create_branch("gora/promote-dev", "basesha")
     github.commit_file("state/dev/gora.yaml", "version: 1\n", "gora/promote-dev", "promote")
-    github.create_pull_request("gora/promote-dev", "main", "Promote", "body")
+    pull_request = github.create_pull_request("gora/promote-dev", "main", "Promote", "body")
     github.create_tag("v1.0.0-rc", "1f" * 20, "gora 1.0.0-rc\n")
+    # The stage loop's writes (``gora reconcile``), and the merge check's one event.
+    tree = github.create_tree(BASE_SHA, "state/dev/gora.yaml", "version: 1\n")
+    made = github.create_commit("promote(dev): gora 0.1.0-rc", tree, BASE_SHA)
+    github.write_branch("gora/promote/dev/gora", made.sha)
+    github.post_status(pull_request.head_sha, "pending", "GORA is preparing this promotion")
+    github.enable_auto_merge(pull_request, "promote(dev): gora 0.1.0-rc (#7)", "Gora-promotion: x")
+    github.close_pull_request(pull_request.number, "the evidence of the promotion no longer passes")
+    record_merge(AuditLogger("cli"), commit=COMMIT, outcome="refused", problems=1)
     remote.slack(slack_token).post_message("C1", NOTIFICATION)
     tag_the_registry([] if registries is None else registries)
     return register()
@@ -230,6 +240,13 @@ def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
         "github.create_pull_request",
         "github.create_tag_object",
         "github.create_tag",
+        "github.create_tree",
+        "github.create_commit",
+        "github.write_branch",
+        "github.post_status",
+        "github.enable_auto_merge",
+        "github.close_pull_request",
+        "merge_check",
         "slack.post_message",
         "ghcr.tag",
         "registration",
@@ -274,7 +291,8 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     assert {f"Basic {basic}", f"Bearer {PUSH_SERVED}"} <= to_ghcr
     assert journal.journal.path is not None  # a file, not the stream
     events = journal_events(journal.journal.path)
-    assert len(events) == 12  # six of the adapters, three of the tagger, three of the command
+    # thirteen of the adapters and the merge check, three of the tagger, three of the command
+    assert len(events) == 19
     assert [e["action"] for e in events][-1] == "registration"
     assert leaks(every, journal.journal.path.read_bytes(), printed.encode()) == []
     assert journal.journal.unrecorded == []
@@ -288,7 +306,7 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
         missed = list(failing.journal.unrecorded)
     finally:
         failing.detach()
-    assert len(missed) == 12
+    assert len(missed) == 19
     assert "3 events were not recorded" in printed  # calibration: the command printed them
     assert leaks(every, "\n".join(missed).encode(), printed.encode()) == []
 

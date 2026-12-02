@@ -147,11 +147,33 @@ class HttpCore(egress.BoundedRequest):
         )
 
     def json_object(
-        self, method: str, path: str, *, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """The body of a request, which must be a JSON object."""
-        answer = self.send(method, path, json=json)
+        answer = self.send(method, path, json=json, params=params)
         data = read_field(f"{method} {path}", answer.json)
         if not isinstance(data, dict):
             raise GitHubError(f"{method} {path} failed: unexpected response")
         return data
+
+    def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        """The ``data`` of one GraphQL request, on the one host and the one path ``/graphql``.
+
+        An answer that holds ``errors`` (whatever they say: their text is the host's and is not
+        shown), lacks ``data`` or holds ``data`` that is not an object is a ``GitHubError``, so is
+        a status of 400 or more; checking that the answer names what was asked is the caller's,
+        which knows what it asked.
+        """
+        path = "/graphql"
+        data = self.json_object("POST", path, json={"query": query, "variables": variables})
+        if "errors" in data:
+            raise GitHubError(f"POST {path} failed: the answer holds errors")
+        inner = data.get("data")
+        if not isinstance(inner, dict):
+            raise GitHubError(f"POST {path} failed: unexpected response")
+        return inner

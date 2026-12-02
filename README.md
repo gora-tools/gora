@@ -61,13 +61,14 @@ not from a default location. A secret is set by whoever starts the process, neve
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
 | `GORA_GITHUB_TOKEN` | An installation token (`ghs_`). In CI, for `gora changes` and `gora register`, GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one. For `gora summary`, in the job of `attest.yml`, the run's `GITHUB_TOKEN` with `contents: read`, for its read. A token of a user account is refused; a secret, never printed | unset |
 | `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
-| `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (no command posts one yet) | `false` |
-| `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (no command reads it yet) | unset |
-| `GORA_SLACK_CHANNEL` | Channel id notifications are posted to (no command reads it yet) | unset |
+| `GORA_GITHUB_APP_ID` | GORA's App's id on the host, a positive integer, read only for the approval guard of `gora reconcile`: it opens a promotion into an `approval` stage only while the host requires GORA's status `gora` from that App. It is not a second source of the id: on GitHub its value comes only from the environment variable `GORA_APP_ID` of the environment `gora`, which gora-infra writes from the App's declaration (`${{ vars.GORA_APP_ID }}` in the workflow that will run the command), and no other variable on GitHub holds it. Unset or empty, no `approval` stage is opened; an `auto` stage needs neither | unset |
+| `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (`gora reconcile` posts the promotion pull request and the merged promotion) | `false` |
+| `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (`gora reconcile` reads it) | unset |
+| `GORA_SLACK_CHANNEL` | Channel id notifications are posted to (`gora reconcile` reads it) | unset |
 | `GORA_SLACK_APP_TOKEN` | Slack app-level token for incoming commands (declared; not read yet) | unset |
 | `GORA_SLACK_SIGNING_SECRET` | Verifies Slack HTTP requests (declared; not read yet) | unset |
 | `GORA_LOG_LEVEL` | Log level (declared; no command reads it yet) | `INFO` |
-| `GORA_GIT` | Absolute path of the git the Git adapter runs, never looked up on `PATH`; a relative or empty value is refused (`gora changes`, `gora register`, with or without `--dry-run`, and `gora summary` run it) | `/usr/bin/git` |
+| `GORA_GIT` | Absolute path of the git the Git adapter runs, never looked up on `PATH`; a relative or empty value is refused (`gora changes`, `gora register`, `gora reconcile`, with or without `--dry-run`, and `gora summary` run it) | `/usr/bin/git` |
 | `GORA_AUDIT_LOG` | Absolute path of the audit journal, or `-` for standard error; empty counts as unset, relative is a usage error | see below |
 | `GORA_REVISION` | The source commit the image was built from; the release image sets it at build (`gora version`) | `unknown` |
 | `GORA_VERSION` | The version GORA runs as; a deployment sets it, since the artifact does not carry it (L9) | `not set` |
@@ -90,6 +91,12 @@ and tests of the two files hold that. A token
 exists only in CI, so the jobs run only on `main`, `changes` on every push since the merge of
 #184. In a workflow the project is a literal, `GORA_PROJECT: github.com/<owner>/<name>`:
 `${{ github.repository }}` has no host and keeps the host's case.
+`gora reconcile` is one run of the stage loop for the first stage of the policy: it opens GORA's
+promotion pull request, keeps it on the head of `main`, posts GORA's status `gora` and enables
+the code host's auto-merge, with `GORA_GITHUB_TOKEN` as GORA's App (ADR-022 section 14); with
+`--dry-run` it writes nothing. It reads `GORA_GITHUB_APP_ID`, `GORA_VERSION` (a state file
+records the GORA that wrote it, so a run that writes needs one) and the Slack settings. No
+workflow runs it yet.
 `gora register` without `--dry-run` also needs `GORA_REGISTRY_TOKEN` for the registry tag it
 adds to the digest: a registry write is made with the pipeline token of the release repository
 (L22), which `candidate.yml` sets from `${{ github.token }}` in the env of the step that runs
@@ -104,20 +111,27 @@ setting of GORA's, and only a command that writes reads them.
 Every mutating command appends one JSON line per event to the audit journal (ADR-017), and
 opens it before it does anything else, its own arguments included; `gora register` without
 `--dry-run` is the first, and records the events of the tag it writes and the event
-`registration`. Its location, in order: `GORA_AUDIT_LOG`,
+`registration`; `gora reconcile` without `--dry-run` records the events of the commit, the branch,
+the pull request, the status, auto-merge and the close it makes, and of its merge check. Its
+location, in order: `GORA_AUDIT_LOG`,
 then `$XDG_STATE_HOME/gora/audit.jsonl` (when set and absolute), then
 `$HOME/.local/state/gora/audit.jsonl`. The directory is created `0700` and the file `0600`.
-`gora version`, `gora changes`, `gora register --dry-run` and `gora summary`, which only read,
-never create it.
+`gora version`, `gora changes`, `gora register --dry-run`, `gora reconcile --dry-run` and
+`gora summary`, which only read, never create it, and neither does a `gora reconcile` run for
+GORA's own status, `--status-context gora`, which does nothing.
 A container with a read-only `HOME` needs `GORA_AUDIT_LOG` for mutating commands. A process that
 runs without a person, a pipeline or GORA's server, sets `GORA_AUDIT_LOG=-`: each event is one
 JSON line on standard error, no file is created, and standard error must be blocking and not the
 null device (ADR-027 section 3); the job `register` of `candidate.yml` does.
 
-Exit codes: `0` ok, `1` refused or failed, `2` usage, and from `gora register` on, `3`
-completed with an incomplete audit: the rc tag is made, its answer is printed as on `0`, and the
-events the journal missed follow on stderr, one JSON line each, after a line that says how many
-were not recorded. `gora register --dry-run` never gives it. Details:
+Exit codes: `0` ok, `1` refused or failed, `2` usage, and from `gora register` and
+`gora reconcile` on, `3` completed with an incomplete audit: the rc tag is made, or the run is
+done, its answer is printed as on `0`, and the events the journal missed follow on stderr, one
+JSON line each, after a line that says how many were not recorded. `gora register --dry-run` and
+`gora reconcile --dry-run` never give it. `gora reconcile` also exits `1` for a problem it found
+once its run is done and its answer printed: a commit the host does not verify, an auto-merge
+that reads back otherwise than it was enabled, a merged promotion that is not exactly GORA's. A
+pair that is blocked or in sync is an answer and exits `0`. Details:
 [ADR-017](docs/adr/0017-audit-journal-and-config-sources.md).
 
 ## Documentation
@@ -143,7 +157,7 @@ Decision Records are in [`docs/adr/`](docs/adr/); how one changes is in
 | [0012](docs/adr/0012-positioning-vs-promotion-executors.md) | Positioning vs promotion executors (Kargo / Argo) | Accepted, amended |
 | [0013](docs/adr/0013-promotion-pr-workflow.md) | Promotion PR workflow (GitHub adapter) | Accepted, amended; implementation pending |
 | [0014](docs/adr/0014-api-slack-intent-routing.md) | API, Slack and intent routing (M5) | Accepted, amended; implementation pending |
-| [0015](docs/adr/0015-slack-connector.md) | Slack connector (notifications and commands) | Accepted, amended; notifier and adapter built, no command posts yet |
+| [0015](docs/adr/0015-slack-connector.md) | Slack connector (notifications and commands) | Accepted, amended; notifier and adapter built, `gora reconcile` posts the promotion pull request and the merged promotion |
 | [0016](docs/adr/0016-a-gate-must-prove-it-can-fail.md) | A gate must prove it can fail | Accepted, amended |
 | [0017](docs/adr/0017-audit-journal-and-config-sources.md) | Audit journal and configuration sources | Accepted, amended |
 | [0018](docs/adr/0018-trust-and-promotion-policy.md) | Trust and promotion policy: verification, SBOM, provenance, VSA | Accepted, amended; implementation pending |

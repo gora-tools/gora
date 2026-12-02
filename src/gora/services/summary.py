@@ -33,8 +33,10 @@ Built for ``S == R`` as ``gora register`` is, and sequenced as it is, through it
    gives, and the answer is outcome ``attest`` with it.
 """
 
+import hashlib
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Self
 
@@ -60,6 +62,7 @@ from gora.services.changes import BRANCH
 from gora.services.code_host import CodeHost
 from gora.services.evidence import BundleVerifier, verify_candidate
 from gora.services.registration import (
+    Declared,
     RegistrationError,
     checked_builders,
     declared_at,
@@ -158,6 +161,55 @@ def summarize(
         head = host.branch_head(BRANCH)
 
     found_at = declared_at(clone, head, project=project, artifact=artifact)
+    return check_evidence(
+        project=project,
+        artifact=artifact,
+        digest=digest,
+        head=head,
+        found_at=found_at,
+        host=host,
+        registry=registry,
+        verifier=verifier,
+        clock=clock,
+    ).summary
+
+
+@dataclass(frozen=True)
+class Checked:
+    """The answer of the evidence check and what a promotion records of it: the summary, the
+    declaration's image, the policy digest of the check (ADR-026 section 15) and, when the
+    answer is ``present``, the digest of the verification summary that records it (``vsa``)."""
+
+    summary: Summary
+    image: str
+    policy_digest: str
+    vsa: str | None
+
+
+def vsa_digest(payload: bytes) -> str:
+    """The digest ``evidence.vsa`` of a StageState holds (ADR-026 section 6): the SHA-256 of the
+    verification summary's DSSE payload, the in-toto statement, as ``sha256:`` and 64 lower-case
+    hex digits. It is taken over the payload's decoded bytes, never over their base64 text, so it
+    is the same whether the summary is read from the registry, from GitHub's attestation store or
+    from the transparency log, which each serialise a whole bundle their own way."""
+    return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+def check_evidence(
+    *,
+    project: str,
+    artifact: str,
+    digest: str,
+    head: str,
+    found_at: Declared,
+    host: CodeHost,
+    registry: Callable[[str], Registry],
+    verifier: BundleVerifier,
+    clock: Callable[[], datetime],
+) -> Checked:
+    """Steps 3 to 7 of the module's docstring, for the release files already loaded at ``head``
+    (``declared_at``): the one check ``gora summary`` answers with and the stage loop promotes
+    by, so that a promotion is eligible by the same code that signs the evidence."""
     spec, policy = found_at.model.spec, found_at.policy
 
     name, attester = _attester(policy.spec.attesters)
@@ -215,7 +267,8 @@ def summarize(
             now=now,
         )
         if not problems:
-            return Summary.model_validate({**answer, "outcome": PRESENT, "predicate": None})
+            present = Summary.model_validate({**answer, "outcome": PRESENT, "predicate": None})
+            return Checked(present, spec.image, digest_of_policy, vsa_digest(signed.payload))
 
     predicate = summary.predicate(
         project=project,
@@ -227,7 +280,8 @@ def summarize(
         level=verified.level,
         now=now,
     )
-    return Summary.model_validate({**answer, "outcome": ATTEST, "predicate": predicate})
+    attest = Summary.model_validate({**answer, "outcome": ATTEST, "predicate": predicate})
+    return Checked(attest, spec.image, digest_of_policy, None)
 
 
 def _attester(attesters: dict[str, IdentitySigner | KeySigner]) -> tuple[str, IdentitySigner]:
