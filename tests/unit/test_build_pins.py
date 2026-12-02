@@ -2343,11 +2343,20 @@ def test_a_pushed_target_that_is_not_the_runtime_stage_is_found(defect: str) -> 
 # --- tools the actions install are pinned --------------------------------------------------
 
 
+# GORA_VERSION is no tool's version but GORA's own setting: the version stage-loop.yml's state
+# files record as the GORA that wrote them, an rc by design. PIPELINE_VERSION of test_candidate.py
+# and the workflow's version guard hold it. The rule skips that one key, by an exact match of its
+# name, and no prefix: a tool pinned to a prerelease is still refused.
+NOT_A_TOOL_VERSION = "GORA_VERSION"
+
+
 def unpinned_tools(document: dict[Any, Any]) -> list[str]:
     """Each version-like action input or *_VERSION value that is not one exact version."""
     env = {str(k): str(v) for k, v in (document.get("env") or {}).items()}
     bad = [
-        f"env {k}={v}" for k, v in env.items() if k.endswith("_VERSION") and not SEMVER.fullmatch(v)
+        f"env {k}={v}"
+        for k, v in env.items()
+        if k.endswith("_VERSION") and k != NOT_A_TOOL_VERSION and not SEMVER.fullmatch(v)
     ]
     for step in _steps(document):
         if str(step.get("uses", "")).startswith(SETUP_UV):
@@ -2388,6 +2397,23 @@ def test_every_tool_version_is_exact(path: Path) -> None:
 )
 def test_a_tool_at_latest_or_a_range_is_found(document: dict[Any, Any], found: str) -> None:
     assert unpinned_tools(document) == [found]
+
+
+@pytest.mark.parametrize(
+    ("key", "found"),
+    [
+        ("GORA_VERSION", []),
+        # Each near miss ends in _VERSION, so the unchanged rule reads it and refuses the rc.
+        ("FOO_VERSION", ["env FOO_VERSION=0.6.1-rc"]),
+        ("XGORA_VERSION", ["env XGORA_VERSION=0.6.1-rc"]),
+        ("GORA_TOOL_VERSION", ["env GORA_TOOL_VERSION=0.6.1-rc"]),
+    ],
+    ids=["GORA_VERSION", "FOO_VERSION", "XGORA_VERSION", "GORA_TOOL_VERSION"],
+)
+def test_gora_version_alone_is_skipped_by_the_tool_pin_rule(key: str, found: list[str]) -> None:
+    """GORA's own version, an rc, is no tool version and is skipped by its exact name; every
+    other key, a near miss of that name included, is held to one exact version as before."""
+    assert unpinned_tools({"env": {key: "0.6.1-rc"}, "jobs": {}}) == found
 
 
 # --- buildx and crane come from the gate images, installed before they are used -------------

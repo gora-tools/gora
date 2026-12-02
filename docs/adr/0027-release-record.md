@@ -16,6 +16,7 @@
 **Amended:** 2026-11-29 — a change log line puts the scope first (correction)
 **Amended:** 2026-11-30 — the reading of the evidence check's summary is built (`gora summary`)
 **Amended:** 2026-12-01 — the attester `attest.yml` is built; its summaries sit behind the fallback tag
+**Amended:** 2026-12-02 — the first state file is the newest eligible candidate's
 
 ---
 
@@ -450,7 +451,9 @@ summaries reach no public log. `build.yml`, a reusable workflow, signs the candi
 `cosign` and attests its provenance and a CycloneDX SBOM as ADR-018 section 2 asks (release-model
 section 13); its plan does not offer GitHub's instance to a private repository. It keeps its
 repository's retention as it is: no decision of GORA rests on it. Its first state file, the first
-promotion of `0.2.1-rc` into `dev` (ADR-026 section 16), is the first holding it attests.
+promotion into `dev`, of the newest eligible candidate (ADR-026 section 16), is the first holding
+it attests; candidates registered before `attest.yml` carry no verification summary and are never
+eligible.
 
 *Amended 2026-10-10:* the repository is public since 2026-10-10, so a keyless signature names
 nothing private. GORA's attester is a Sigstore identity on the public instance rather than a
