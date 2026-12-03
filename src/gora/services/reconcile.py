@@ -10,8 +10,8 @@ reading "verified" is not built. It writes only through ``PromotionHost``, GORA'
 status ``gora`` and enables the host's auto-merge, which merges (L15).
 
 For each declared artifact and each stage of the policy, in the policy's order, a pair has one
-outcome: ``opened``, ``recomputed``, ``current``, ``in-sync``, ``blocked`` or ``not-built``. For the
-first stage and an artifact, each step only after the one before:
+outcome: ``opened``, ``recomputed``, ``current``, ``in-sync``, ``verifying``, ``blocked`` or
+``not-built``. For the first stage and an artifact, each step only after the one before:
 
 1. The rules of ``main`` are read once per run. A ``merge_queue`` rule blocks every pair: the
    merge-queue mode is not built (ADR-023 section 12).
@@ -19,38 +19,46 @@ first stage and an artifact, each step only after the one before:
    rather than promote past one.
 3. The candidate. Into an ``auto`` stage the newest eligible candidate newer than what the stage
    holds, tried newest first: one whose rc tag does not read or whose evidence does not pass (step
-   6) is skipped while it is not eligible, so an older eligible one is taken, and with none
+   7) is skipped while it is not eligible, so an older eligible one is taken, and with none
    eligible the pair is blocked; a check that cannot complete tries no older candidate. Into an
    ``approval`` stage the oldest registered candidate newer than what the stage holds (L24), and
    while it is not eligible the stage is blocked. None newer than the stage holds is ``in-sync``.
    What the stage holds is its state file at the head of ``main``.
-4. The approval guard. The rules of ``main`` must require the status ``gora`` bound to GORA's App
+4. The holding (ADR-024 section 4: one version at a time). With no promotion pull request open for
+   the pair, the version the stage holds must have finished its verifications, read from the
+   commit statuses on the setting commit alone, the commit of ``main`` that last changed the
+   state file, each verification's result the union of its counted statuses
+   (``gora.domain.release.holding``), under the policy at that commit. A holding that has not
+   finished is ``verifying``: nothing is read of any candidate's tag or evidence and nothing is
+   written. A stage that holds nothing is finished. An open pull request is kept as step 6 says,
+   and its pair reads no holding. Each holding read is one event ``holding`` in the journal.
+5. The approval guard. The rules of ``main`` must require the status ``gora`` bound to GORA's App
    (``app_id``), or nothing is opened into an ``approval`` stage: auto-merge would merge it on the
    other checks alone.
-5. An open pull request is kept (L14): its promotion is the one its branch's state file names,
+6. An open pull request is kept (L14): its promotion is the one its branch's state file names,
    whatever newer candidate exists. With none open, a newest closed, unmerged pull request that
    promoted the same version and digest was closed by a person, and blocks, unless its head
    carries GORA's own ``failure``.
-6. Eligibility, by the code ``gora summary`` runs (``check_evidence``): the digest's evidence is
+7. Eligibility, by the code ``gora summary`` runs (``check_evidence``): the digest's evidence is
    checked again and the policy's attester's verification summary found. No summary signed for
    this policy digest and level, or evidence that fails, blocks the pair and writes no commit; an
    open pull request has GORA's status ``failure`` posted on its head and is closed, so
    auto-merge cannot merge it. A check that cannot complete (a registry, the host) is an error,
    and nothing is opened or closed.
-7. The commit, through the Git Data API: a tree on the tree of the head of ``main`` with the one
+8. The commit, through the Git Data API: a tree on the tree of the head of ``main`` with the one
    state file, a commit with the one parent that head and no author, committer or signature, then
    the branch created or force-updated. A commit the host does not verify is a problem, after its
    result is in the journal, and the branch is not moved.
-8. An open pull request is current when its branch is one commit ahead of ``main`` and none behind,
-   changes the state file alone, and holds GORA's verified commit with the content step 7 would
+9. An open pull request is current when its branch is one commit ahead of ``main`` and none behind,
+   changes the state file alone, and holds GORA's verified commit with the content step 8 would
    write, ``evidence.time`` aside. Otherwise it is recomputed on the new head.
-9. A new pull request is opened with the title and the body of ``gora.domain.release.promotion``;
-   GORA's status is posted ``pending``, auto-merge is enabled with the squash headline and the
-   trailer alone as the squash body, and read back: anything but exactly those three values is a
-   problem and the status is not turned green. Then it is posted ``success``. A recomputed or
-   current pull request has auto-merge enabled again and read back, and the status posted again,
-   since the host deletes statuses by age.
-10. Slack: ``promotion_pr`` when a pull request is opened, never on a recomputation. A failed
+10. A new pull request is opened with the title and the body of ``gora.domain.release.promotion``;
+    GORA's status is posted ``pending``, auto-merge is enabled with the squash headline and the
+    trailer alone as the squash body, and read back: anything but exactly those three values is a
+    problem and the status is not turned green. Then it is posted ``success``. A recomputed or
+    current pull request has auto-merge enabled again and read back, and the status posted again,
+    since the host deletes statuses by age.
+11. Slack: ``promotion_pr`` when a pull request is opened, never on a recomputation. A failed
     post is a warning and changes no exit code (ADR-015).
 
 A merge check, when the caller names the commit of ``main`` that was pushed: a commit whose
@@ -91,7 +99,7 @@ from gora.adapters.github import (
 from gora.adapters.slack import SlackError
 from gora.audit.logger import AuditLogger
 from gora.domain.evidence.provenance import EvidenceError
-from gora.domain.release import promotion
+from gora.domain.release import holding, promotion
 from gora.domain.release.candidates import RefusedError
 from gora.domain.release.identifiers import RC_VERSION, SOURCE_COMMIT, VERSION
 from gora.domain.release.promotion import Promotion, TrailerError
@@ -99,7 +107,12 @@ from gora.domain.release.tags import RecordError, recorded
 from gora.domain.release.versions import Version
 from gora.domain.release_repository import files, v1alpha1
 from gora.domain.release_repository.files import InvalidReleaseFileError
-from gora.domain.release_repository.tree import ReleaseTree, is_layout_path, load_tree
+from gora.domain.release_repository.tree import (
+    InvalidReleaseTreeError,
+    ReleaseTree,
+    is_layout_path,
+    load_tree,
+)
 from gora.services.candidacy import SEPARATE_SHAPE, check_first_parent
 from gora.services.changes import BRANCH, LAYOUT
 from gora.services.code_host import CodeHost
@@ -120,6 +133,14 @@ NO_APP_ID = (
     "GORA_GITHUB_APP_ID is not set: GORA's App is unknown, so an approval stage is not opened"
 )
 NO_ELIGIBLE = "no offered version is eligible: "
+SETTING_TREE_UNREADABLE = (
+    "the release files at the commit that set the stage's entry do not hold: the holding is "
+    "not read"
+)
+NOT_DECLARED_AT_SETTING = (
+    "the policy at the commit that set the stage's entry names no such stage, or the artifact is "
+    "not declared there: the holding is not read"
+)
 PERSON_CLOSED = "a person closed the pull request of this promotion, and the loop does not open it"
 NO_VSA = (
     "no verification summary is signed for this policy digest and level: the evidence is not "
@@ -163,7 +184,7 @@ class PromotionHost(Protocol):
     def commit_tree(self, commit: str) -> str: ...
     def compare(self, base: str, head: str) -> Comparison: ...
     def file_at(self, path: str, ref: str) -> str: ...
-    def commit_statuses(self, commit: str) -> tuple[Status, ...]: ...
+    def commit_statuses(self, commit: str, *, complete: bool = False) -> tuple[Status, ...]: ...
     def find_open_pull_request(self, head: str) -> PullRequest | None: ...
     def get_pull_request_status(self, number: int) -> PullRequest: ...
     def closed_pull_request(self, head: str) -> ClosedPullRequest | None: ...
@@ -193,13 +214,15 @@ class Pair(_Model):
 
     stage: str
     artifact: str
-    outcome: Literal["opened", "recomputed", "current", "in-sync", "blocked", "not-built"]
+    outcome: Literal[
+        "opened", "recomputed", "current", "in-sync", "verifying", "blocked", "not-built"
+    ]
     version: str | None = None
     digest: str | None = None
     pull_request: PullRef | None = None
     reason: str | None = None
     # The commit GORA made for the promotion, and the host's verification of it: what the job
-    # summary shows of step 7.
+    # summary shows of step 8.
     commit: str | None = None
     signature: str | None = None
 
@@ -428,6 +451,14 @@ def _promote(run: _Run, artifact: str, stage: v1alpha1.Stage) -> Pair:
     if not offered:
         return Pair(stage=name, artifact=artifact, outcome="in-sync")
 
+    branch = promotion.branch(name, artifact)
+    found = run.promotions.find_open_pull_request(branch)
+    if found is None and held is not None:
+        # One version at a time (step 4): before any candidate's tag or evidence is read.
+        unfinished = _unfinished_holding(run, name, artifact, held)
+        if unfinished is not None:
+            return Pair(stage=name, artifact=artifact, outcome="verifying", reason=unfinished)
+
     approval = stage.gate == "approval"
     chosen: _Candidate | None = None
     if approval:
@@ -435,8 +466,6 @@ def _promote(run: _Run, artifact: str, stage: v1alpha1.Stage) -> Pair:
         chosen = _read_tag(run, artifact, model, candidates[offered[0]])
         _approval_guard(run)
 
-    branch = promotion.branch(name, artifact)
-    found = run.promotions.find_open_pull_request(branch)
     if found is not None:
         # An open pull request is kept (L14): its promotion is the one its branch names, and no
         # other candidate's tag or evidence is read.
@@ -473,6 +502,84 @@ def _held(tree: ReleaseTree, stage: str, artifact: str) -> Version | None:
     model = state.model
     assert isinstance(model, v1alpha1.StageState)
     return Version.parse(model.spec.version)
+
+
+def _setting_commit(run: _Run, stage: str, artifact: str) -> str:
+    """The commit of ``main`` that set the entry the stage holds: the newest first-parent commit of
+    the head at which the state file differs from its first parent's, or is added. On ``main``,
+    which is linear, it is the commit ``git log -1 -- <file>`` names, as ``verify.yml`` reads it;
+    nothing of its message is checked here (``merge_check`` reads that, L16)."""
+    path = promotion.state_path(stage, artifact)
+    added = run.clone.added_at(run.main_head, path)
+    wanted = path.encode("utf-8")
+    for commit in reversed(run.clone.first_parent(run.main_head, after=added)):
+        if wanted in commit.changed:
+            return commit.sha
+    return added
+
+
+def _unfinished_holding(run: _Run, stage: str, artifact: str, held: Version) -> str | None:
+    """Step 4: None when the version ``stage`` holds has finished its verifications, else the
+    reason it has not. The statuses of the setting commit are read once, under the policy at that
+    commit (its verifications and its reporters); the answer is in the journal either way."""
+    commit = _setting_commit(run, stage, artifact)
+    try:
+        tree = load_tree(
+            [e for e in run.clone.entries(commit, LAYOUT) if is_layout_path(e.path)],
+            release_repository=run.project,
+        )
+    except InvalidReleaseTreeError:
+        raise _StopError(SETTING_TREE_UNREADABLE) from None
+    policy = tree.policy.model
+    assert isinstance(policy, v1alpha1.Policy)
+    try:
+        verify = tree.stage_for(stage, artifact).verify
+    except KeyError:
+        raise _StopError(NOT_DECLARED_AT_SETTING) from None
+    counted = [
+        holding.CommitStatus(context=s.context, state=s.state, creator=s.creator)
+        for s in run.promotions.commit_statuses(commit, complete=True)
+    ]
+    read = holding.read(
+        stage=stage,
+        artifact=artifact,
+        verify=verify,
+        reporters=policy.spec.reporters,
+        statuses=counted,
+    )
+    # Whatever ``dry_run`` is, as the merge check's event: a read of the host, kept in the journal.
+    record_holding(
+        run.audit, stage=stage, artifact=artifact, version=str(held), commit=commit, read=read
+    )
+    if read.finished:
+        return None
+    return (
+        f"the version {stage} holds, {held}, has not finished its verifications: {read.describe()}"
+    )
+
+
+def record_holding(
+    audit: AuditLogger,
+    *,
+    stage: str,
+    artifact: str,
+    version: str,
+    commit: str,
+    read: holding.Holding,
+) -> None:
+    """The journal's event for one holding read: the stage, the artifact, the version it holds,
+    the setting commit whose statuses were read, each verification's result, and whether the
+    holding is finished and verified."""
+    audit.record(
+        "holding",
+        stage=stage,
+        artifact=artifact,
+        version=version,
+        commit=commit,
+        results=[{"verification": name, "result": result} for name, result in read.results],
+        finished=read.finished,
+        verified=read.verified,
+    )
 
 
 def _candidates(run: _Run, model: v1alpha1.Artifact) -> dict[Version, str]:
@@ -604,7 +711,7 @@ def _eligible(
     wanted: Promotion,
     chosen: _Candidate,
 ) -> str:
-    """Step 6: the evidence of the digest checked again by the code ``gora summary`` runs, and the
+    """Step 7: the evidence of the digest checked again by the code ``gora summary`` runs, and the
     content of the state file the promotion writes. ``_IneligibleError`` when the check refuses, or
     finds no verification summary of the policy's attester for this check; an error that is not
     the evidence's, the registry's or the host's own, propagates and nothing is opened or closed."""
@@ -667,7 +774,7 @@ def _content(path: str, text: str) -> dict[str, object] | None:
 
 
 def _current(run: _Run, wanted: Promotion, found: PullRequest, branch: str, content: str) -> bool:
-    """Step 8: the open pull request is exactly the promotion the loop would write now."""
+    """Step 9: the open pull request is exactly the promotion the loop would write now."""
     compared = run.promotions.compare(BRANCH, branch)
     if not (
         compared.ahead_by == 1
@@ -695,7 +802,7 @@ def _write(
     branch: str,
     found: PullRequest | None,
 ) -> Pair:
-    """Steps 7 to 11 for a pull request that is to be opened, or recomputed on the new head."""
+    """Steps 8 to 11 for a pull request that is to be opened, or recomputed on the new head."""
     outcome: Literal["opened", "recomputed"] = "recomputed" if found is not None else "opened"
     if run.dry_run:
         return Pair(
@@ -751,7 +858,7 @@ def _finish(
     commit: str,
     signature: str,
 ) -> Pair:
-    """Step 9, and 11: GORA's status, auto-merge enabled and read back, the status again."""
+    """Steps 10 and 11: GORA's status, auto-merge enabled and read back, the status again."""
     pair = Pair(
         stage=wanted.stage,
         artifact=wanted.artifact,

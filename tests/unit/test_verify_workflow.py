@@ -115,12 +115,27 @@ DOCKER_PULL = re.compile(r'(?<![\w./-])docker pull "\$\{image\}@\$\{digest\}"')
 DOCKER_RUN = re.compile(
     r'(?<![\w./-])docker run --rm --read-only --network none "\$\{image\}@\$\{digest\}" version'
 )
-# What `gh api` is asked to print for each status of a commit: the stand-in for `gh` answers
-# exactly this filter.
-STATUS_JQ = r'.[] | "\(.context) \(.creator.login) \(.state)"'
+# What `gh api` is asked to print of the statuses of a stage's setting commit: the statuses of the
+# stage's context from the reporter, selected inside jq by exact equality, and their `.state`, one
+# for each line. The stand-in for `gh` answers exactly this filter, which is pinned for each stage.
 HANDED_OVER = "the-verify-apps-token-as-the-test-makes-it"
 RUN_URL = "https://github.com/gora-tools/gora/actions/runs/4242"
 BOT = "gora-verify[bot]"
+
+
+def status_jq(stage: str) -> str:
+    """The filter `gh api --jq` is given for ``stage``: the context is the stage's, written into
+    it, since `gh` has no `--arg`."""
+    context = f"{stage}/gora/smoke"
+    return f'.[] | select(.context == "{context}" and .creator.login == "{BOT}") | .state'
+
+
+def selected(stage: str, found: list[tuple[str, str, str]]) -> list[str]:
+    """The lines the filter of ``stage`` prints for the statuses ``found``: the stand-in runs no jq
+    (the gate image has none), so this is the filter's selection, by exact equality, and the
+    filter itself is pinned."""
+    context = f"{stage}/gora/smoke"
+    return [state for each, login, state in found if each == context and login == BOT]
 
 
 # --- the stages the policy verifies with smoke ----------------------------------------------
@@ -607,8 +622,9 @@ def make_repository(root: Path, holdings: Sequence[Holding]) -> Repository:
 # case): each records its call, the tool, the GH_TOKEN it was given and its arguments, one line
 # separated by the unit separator, and answers from the files of its directory, which the
 # scenario of the case wrote: `pull-fails` (digests), `run-<digest>.status` and `.out`,
-# `token`, `jq`, `statuses-<commit>` (the lines `gh` prints for the filter), `read-fails`
-# (commits) and `post-fails` (contexts). Anything else is exit 64.
+# `token`, `jq-<commit>` (the filter `gh` must be given for that setting commit),
+# `statuses-<commit>` (the lines `gh` prints for it: the `.state` of each selected status),
+# `read-fails` (commits) and `post-fails` (contexts). Anything else is exit 64.
 RECORD = r"""
 here=$(dirname "$0")
 printf '%s\037' "$TOOL" "${GH_TOKEN-}" "$@" >> "$here/calls"
@@ -666,10 +682,13 @@ if [ "$1 $2 $3" = "api -X POST" ]; then
   echo "{}"
   exit 0
 fi
-read -r filter < "$here/jq"
-if [ "$1 $2 $4" = "api --paginate --jq" ] && [ "$5" = "$filter" ]; then
-  commit=${3%/statuses}
-  commit=${commit##*/}
+commit=${3%/statuses}
+commit=${commit##*/}
+filter=
+if [ -e "$here/jq-$commit" ]; then
+  read -r filter < "$here/jq-$commit"
+fi
+if [ "$1 $2 $4" = "api --paginate --jq" ] && [ -n "$filter" ] && [ "$5" = "$filter" ]; then
   if grep -qxF "$commit" "$here/read-fails"; then
     echo "gh: refused" >&2
     exit 1
@@ -769,7 +788,8 @@ def run_case(
             (stands / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
         answer("token", HANDED_OVER)
-        answer("jq", STATUS_JQ)
+        for stage, commit in repository.setting.items():
+            answer(f"jq-{commit}", status_jq(stage))
         answer("pull-fails", *[by_stage[stage].digest for stage in case.pull_fails])
         answer("read-fails", *[repository.setting[stage] for stage in case.read_fails])
         answer("post-fails", *[f"{stage}/{ARTIFACT}/{VERIFICATION}" for stage in case.post_fails])
@@ -780,10 +800,7 @@ def run_case(
                 _printed(kind, repository.revision[holding.stage]), encoding="utf-8"
             )
         for stage, found in case.statuses.items():
-            answer(
-                f"statuses-{repository.setting[stage]}",
-                *[f"{context} {login} {state}" for context, login, state in found],
-            )
+            answer(f"statuses-{repository.setting[stage]}", *selected(stage, found))
         base = {
             **_environment(root),
             "PATH": f"{stands}:{Path(GIT).parent}:/usr/bin:/bin",
@@ -867,7 +884,7 @@ def _events(case: Case, outcome: Outcome, group: str) -> tuple[list[tuple[str, s
             stage = by_commit.get(sha, "?")
             events.append(("read", stage))
             want_path = f"repos/gora-tools/gora/commits/{sha}/statuses"
-            if argv != ["api", "--paginate", want_path, "--jq", STATUS_JQ] or stage == "?":
+            if argv != ["api", "--paginate", want_path, "--jq", status_jq(stage)] or stage == "?":
                 bad.append(f"{group}: gh reads the statuses with {argv!r}")
         elif call["tool"] == "gh" and argv[1:3] == ["-X", "POST"] and len(argv) > 4:
             sha = argv[3].rsplit("/", 1)[-1]
@@ -1047,6 +1064,10 @@ def _finished(stage: str, state: str) -> tuple[str, str, str]:
     return (f"{stage}/gora/smoke", BOT, state)
 
 
+# The checks that find a filter that is not the pinned one: the stand-in answers only that filter,
+# so every case that reads the statuses of a setting commit finds it.
+JQ_DEFECT = ["read", "report", "finished"]
+
 CASES: dict[str, Case] = {
     # a holding is read from the commit that set it and from the rc tag
     "the-record": Case("read", (Holding("dev", earlier=True),), checked("dev")),
@@ -1203,6 +1224,59 @@ def _real() -> str:
 
 def test_the_verify_workflow_holds_its_shape() -> None:
     assert problems(_real()) == []
+
+
+def _filters_of(case: str) -> dict[str, str]:
+    """The `--jq` filter each stage of ``case`` was read with, by the steps of the real file."""
+    outcome = _ran(case)
+    by_commit = {commit: stage for stage, commit in outcome.repository.setting.items()}
+    found: dict[str, str] = {}
+    for call in outcome.calls:
+        argv: list[str] = call["argv"]
+        if call["tool"] == "gh" and argv[1:2] == ["--paginate"]:
+            assert argv[3] == "--jq" and len(argv) == 5, argv
+            found[by_commit[argv[2].split("/")[-2]]] = argv[4]
+    return found
+
+
+def test_each_stage_selects_its_statuses_by_exact_fields() -> None:
+    """The statuses of a stage's setting commit are selected inside jq, by the exact context of
+    the stage and the exact login of the reporter, and only their state is printed, one for each
+    line: a status whose context holds spaces cannot be read as other fields, and a status of
+    another creator is no status of the stage. The stand-in for `gh` runs no jq (the gate image
+    has none), so the filter of each stage is pinned, and the lines the stand-in prints are what
+    that filter selects."""
+    for case in ("the-record-of-three", "finished-and-not-final", "finished-alone"):
+        filters = _filters_of(case)
+        assert filters, case
+        for stage, text in filters.items():
+            assert text == status_jq(stage), (case, stage)
+            # No field of a status is put in a line: nothing is split afterwards.
+            assert "\\(" not in text and "join" not in text and "@" not in text
+            assert text.count("==") == 2 and text.count("select(") == 1
+    # The three stages of the policy, each with its own context in its own filter.
+    assert set(_filters_of("the-record-of-three")) == {"dev", "staging", "prod"}
+    assert smoke_stages() == ("dev", "staging", "prod")
+    assert [status_jq(stage) for stage in smoke_stages()] == [
+        '.[] | select(.context == "dev/gora/smoke" and .creator.login == "gora-verify[bot]") '
+        "| .state",
+        '.[] | select(.context == "staging/gora/smoke" and .creator.login == "gora-verify[bot]") '
+        "| .state",
+        '.[] | select(.context == "prod/gora/smoke" and .creator.login == "gora-verify[bot]") '
+        "| .state",
+    ]
+    # What the filter selects is by exact equality: another creator, another context, a context
+    # that holds spaces and the App's name without its bot are all left out.
+    every = [
+        ("dev/gora/smoke", BOT, "success"),
+        ("dev/gora/smoke", "octocat", "success"),
+        ("dev/gora/smoke", "gora-verify", "failure"),
+        ("dev/gora/smoke extra", BOT, "failure"),
+        ("dev/gora/smoke gora-verify[bot] failure", "octocat", "success"),
+        ("staging/gora/smoke", BOT, "error"),
+        ("dev/gora/smoke", BOT, "pending"),
+    ]
+    assert selected("dev", every) == ["success", "pending"]
 
 
 def test_each_thing_the_checks_hold_is_found_at_all() -> None:
@@ -1931,27 +2005,45 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     # a holding the reporter has finished
     (
         "pending-counts-as-final",
-        _replace('$3 == "error")', '$3 == "error" || $3 == "pending")'),
+        _replace('$1 == "error" {', '$1 == "error" || $1 == "pending" {'),
         ["finished"],
     ),
     (
         "a-failure-is-not-final",
-        _replace(
-            '($3 == "success" || $3 == "failure" || $3 == "error")',
-            '($3 == "success" || $3 == "error")',
-        ),
+        _replace('$1 == "success" || $1 == "failure" || $1 == "error"', '$1 == "success"'),
         ["finished"],
     ),
-    (
-        "any-creator-is-final",
-        _replace('$2 == "gora-verify[bot]" &&', ""),
-        ["finished"],
-    ),
-    ("any-context-is-final", _replace("$1 == context && ", ""), ["finished"]),
     (
         "finished-is-never-seen",
-        _replace("$1 == context &&", '$1 == context && $3 == "never" &&'),
+        _replace("END { exit !found }", "END { exit 1 }"),
         ["finished"],
+    ),
+    # the statuses are selected by exact fields, inside jq, and nothing is split afterwards
+    (
+        "any-creator-is-final",
+        _replace(' and .creator.login == \\"gora-verify[bot]\\"', ""),
+        JQ_DEFECT,
+    ),
+    (
+        "another-creator-is-selected",
+        _replace(
+            '.creator.login == \\"gora-verify[bot]\\"', '.creator.login == \\"gora-release[bot]\\"'
+        ),
+        JQ_DEFECT,
+    ),
+    ("any-context-is-final", _replace('.context == \\"${context}\\" and ', ""), JQ_DEFECT),
+    (
+        "another-context-is-selected",
+        _replace('.context == \\"${context}\\"', '.context == \\"${stage}/gora/e2e\\"'),
+        JQ_DEFECT,
+    ),
+    (
+        "the-fields-are-joined-again",
+        _replace(
+            '| .state"',
+            '| \\"\\\\(.context) \\\\(.creator.login) \\\\(.state)\\""',
+        ),
+        JQ_DEFECT,
     ),
 ]
 

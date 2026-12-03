@@ -32,6 +32,11 @@ from gora.domain.notification import Notification
 
 GORA_APP = 424242
 OTHER_APP = 99
+# The login the host gives a status GORA's App posted, and the login of each verification's
+# reporter in the test policy (``deploy: app/argocd-notifications``, ``integration:
+# app/cally-ci``), the two verifications of its first stage.
+GORA_LOGIN = "gora-release[bot]"
+REPORTER_LOGINS = {"deploy": "argocd-notifications[bot]", "integration": "cally-ci[bot]"}
 
 
 def rules(*, queue: bool = False, gora: int | None = None) -> BranchRules:
@@ -150,9 +155,41 @@ class FakePromotions:
         content: str = commit.content
         return content
 
-    def commit_statuses(self, commit: str) -> tuple[Status, ...]:
-        self.calls.append(f"commit_statuses {commit}")
-        return tuple(self.statuses.get(commit, ()))
+    def commit_statuses(self, commit: str, *, complete: bool = False) -> tuple[Status, ...]:
+        """The default read keeps no creator, as the adapter's; the holding's read (``complete``)
+        keeps it."""
+        self.calls.append(f"commit_statuses {commit}{' complete' if complete else ''}")
+        found = self.statuses.get(commit, ())
+        if complete:
+            return tuple(found)
+        return tuple(Status(context=s.context, state=s.state) for s in found)
+
+    def report(
+        self,
+        commit: str,
+        name: str,
+        state: str,
+        *,
+        stage: str = "dev",
+        artifact: str = "api",
+        creator: str | None = None,
+        context: str | None = None,
+    ) -> None:
+        """The status of the verification ``name`` on ``commit``, from its reporter in the test
+        policy unless ``creator`` says another, listed newest first as the host lists them."""
+        self.statuses.setdefault(commit, []).insert(
+            0,
+            Status(
+                context=context if context is not None else f"{stage}/{artifact}/{name}",
+                state=state,
+                creator=creator if creator is not None else REPORTER_LOGINS[name],
+            ),
+        )
+
+    def finish(self, commit: str, *, state: str = "success") -> None:
+        """Both verifications of the first stage in the test policy, reported on ``commit``."""
+        for name in REPORTER_LOGINS:
+            self.report(commit, name, state)
 
     def find_open_pull_request(self, head: str) -> PullRequest | None:
         self.calls.append(f"find_open_pull_request {head}")
@@ -238,7 +275,9 @@ class FakePromotions:
         self, commit: str, state: Literal["pending", "success", "failure"], description: str
     ) -> None:
         self.calls.append(f"post_status {state}")
-        self.statuses.setdefault(commit, []).insert(0, Status(context="gora", state=state))
+        self.statuses.setdefault(commit, []).insert(
+            0, Status(context="gora", state=state, creator=GORA_LOGIN)
+        )
 
     def enable_auto_merge(self, pull_request: PullRequest, headline: str, body: str) -> None:
         self.calls.append(f"enable_auto_merge {pull_request.number}")

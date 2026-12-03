@@ -37,6 +37,7 @@ restored (correction)
 **Amended:** 2026-11-30 — gora summary calls the Sigstore adapter too
 **Amended:** 2026-12-01 — the push of GORA's verification summaries is built, by `actions/attest`
 **Amended:** 2026-12-01 — the GitHub writer's operations for the stage loop: a tree, a commit, a branch under `gora/`, a status, auto-merge, a close, and their reads
+**Amended:** 2026-12-03 — `commit_statuses` reads the creator; the holding's read is one page of 100 and refuses a `Link` header
 
 ---
 
@@ -108,8 +109,14 @@ before the request (L22); `post_status`, GORA's commit status, the context `gora
 squash, with the commit message it will merge with and the commit it is bound to
 (`expectedHeadOid`); and `close_pull_request`. The reads: `auto_merge`, the request read back,
 `branch_rules` (the rules that apply to a branch, an answer with a `Link` header refused),
-`closed_pull_request`, `commit_statuses`, `commit_tree`, `compare` and `file_at`. A GraphQL answer
-is an error when it holds `errors`, lacks `data`, or names anything other than what was asked.
+`closed_pull_request`, `commit_statuses`, `commit_tree`, `compare` and `file_at`.
+`commit_statuses` reads the creator's login of each status (or none, for `creator: null`; any
+other form of the field is an error) for the holding read of the stage loop, which needs every
+status of the setting commit: it asks for one page of 100 and refuses an answer with a `Link`
+header, as a read that cannot complete, with its own value-free message. The read of a closed
+pull request's head stays the first page of the host's default size, with no creator and no
+refusal of a `Link` header, since that head collects GORA's status on every run and only the
+newest is read. A GraphQL answer is an error when it holds `errors`, lacks `data`, or names anything other than what was asked.
 Each write is audited with an action that is a literal and no reads are; the adapter has no
 merge operation (L15), and enabling the host's auto-merge is not a merge.
 

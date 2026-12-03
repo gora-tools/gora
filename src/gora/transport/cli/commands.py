@@ -743,13 +743,15 @@ def reconcile_command(
     """Run the stage loop once: open, keep current and check GORA's promotion pull requests.
 
     For each artifact, in the first stage of the policy, opens the promotion pull request of the
-    candidate the stage takes, keeps an open one on the head of main, posts GORA's status gora
-    and enables the code host's auto-merge, which merges; a later stage is not built. With
-    --head, checks that the commit of main is a promotion GORA's trailers agree with. Writes
-    only as GORA's App, with GORA_GITHUB_TOKEN; with --dry-run nothing is written. A status
-    event that is not a verification of a stage, and gora, are ignored. Exit 0 for a run done,
-    blocked and in-sync pairs included; 1 for a refusal, a failure or a problem found; 2 for a
-    usage error; 3 for a run done whose events the journal could not all record.
+    candidate the stage takes once the version the stage holds has finished its verifications
+    (a pair whose holding has not is verifying, and nothing is opened), keeps an open one on the
+    head of main, posts GORA's status gora and enables the code host's auto-merge, which merges;
+    a later stage is not built. With --head, checks that the commit of main is a promotion
+    GORA's trailers agree with. Writes only as GORA's App, with GORA_GITHUB_TOKEN; with
+    --dry-run nothing is written. A status event that is not a verification of a stage, and
+    gora, are ignored. Exit 0 for a run done, blocked, in-sync and verifying pairs included; 1
+    for a refusal, a failure or a problem found; 2 for a usage error; 3 for a run done whose
+    events the journal could not all record.
     """
     if output not in set(Output):
         raise _ShownUsageError(NO_OUTPUT, ctx)

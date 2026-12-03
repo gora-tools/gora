@@ -36,13 +36,15 @@ from typer.testing import CliRunner
 import gora
 import gora.transport.cli.commands as commands
 from gora.adapters.ghcr import GhcrTagger, RegistryError
+from gora.adapters.github import GitHubAdapter
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, attach, resolve_journal
 from gora.config.settings import Settings
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.notification import Notification, Span
+from gora.domain.release import holding
 from gora.services import registration
-from gora.services.reconcile import record_merge
+from gora.services.reconcile import record_holding, record_merge
 from gora.services.registry import RegistryTagMovedError
 from gora.transport.cli.commands import app
 from tests.audit_fakes import BASE_SHA, Remote, fail_writes, journal_events
@@ -190,6 +192,30 @@ def tag_the_registry(registries: list[Ghcr]) -> None:
             tagger.tag(INDEX, VERSION)
 
 
+def record_a_holding_read(github: GitHubAdapter) -> None:
+    """The stage loop's holding read: the real adapter's read of the statuses of a setting commit
+    (the token goes on the wire), what the pure rule makes of them, and the service's event."""
+    read = holding.read(
+        stage="dev",
+        artifact="api",
+        verify=("smoke",),
+        reporters={"smoke": "app/gora-verify"},
+        statuses=[
+            holding.CommitStatus(s.context, s.state, s.creator)
+            for s in github.commit_statuses(COMMIT, complete=True)
+        ],
+    )
+    assert (read.finished, read.verified) == (True, True)  # the read was the one the event names
+    record_holding(
+        AuditLogger("cli"),
+        stage="dev",
+        artifact="api",
+        version="0.1.0-rc",
+        commit=COMMIT,
+        read=read,
+    )
+
+
 def run_every_audited_operation(
     remote: Remote,
     slack_token: str,
@@ -214,6 +240,7 @@ def run_every_audited_operation(
     github.enable_auto_merge(pull_request, "promote(dev): gora 0.1.0-rc (#7)", "Gora-promotion: x")
     github.close_pull_request(pull_request.number, "the evidence of the promotion no longer passes")
     record_merge(AuditLogger("cli"), commit=COMMIT, outcome="refused", problems=1)
+    record_a_holding_read(github)
     remote.slack(slack_token).post_message("C1", NOTIFICATION)
     tag_the_registry([] if registries is None else registries)
     return register()
@@ -247,6 +274,7 @@ def test_every_event_type_in_the_source_is_sampled_and_has_no_secret_field_name(
         "github.enable_auto_merge",
         "github.close_pull_request",
         "merge_check",
+        "holding",
         "slack.post_message",
         "ghcr.tag",
         "registration",
@@ -291,8 +319,9 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
     assert {f"Basic {basic}", f"Bearer {PUSH_SERVED}"} <= to_ghcr
     assert journal.journal.path is not None  # a file, not the stream
     events = journal_events(journal.journal.path)
-    # thirteen of the adapters and the merge check, three of the tagger, three of the command
-    assert len(events) == 19
+    # thirteen of the adapters and the merge check, the holding's, three of the tagger, three of
+    # the command
+    assert len(events) == 20
     assert [e["action"] for e in events][-1] == "registration"
     assert leaks(every, journal.journal.path.read_bytes(), printed.encode()) == []
     assert journal.journal.unrecorded == []
@@ -306,9 +335,42 @@ def test_no_secret_value_reaches_the_journal_or_the_events_it_missed(
         missed = list(failing.journal.unrecorded)
     finally:
         failing.detach()
-    assert len(missed) == 19
+    assert len(missed) == 20
     assert "3 events were not recorded" in printed  # calibration: the command printed them
     assert leaks(every, "\n".join(missed).encode(), printed.encode()) == []
+
+
+def test_the_holding_event_carries_no_secret(
+    sentinels: dict[str, str], remote: Remote, journal: Attached
+) -> None:
+    """The event of a holding read, made from the real adapter's read of the statuses of a setting
+    commit: its fields are the ones the service names, none looks like a secret, and no token is in
+    the journal. A verification's name is a value, never a field name."""
+    github = remote.github("o/r", GITHUB_SENTINEL)
+
+    record_a_holding_read(github)
+
+    assert f"Bearer {GITHUB_SENTINEL}" in remote.authorization_headers()  # a leak was possible
+    assert journal.journal.path is not None
+    (event,) = journal_events(journal.journal.path)
+    assert event["action"] == "holding"
+    assert event["details"] == {
+        "stage": "dev",
+        "artifact": "api",
+        "version": "0.1.0-rc",
+        "commit": COMMIT,
+        "results": [{"verification": "smoke", "result": "green"}],
+        "finished": True,
+        "verified": True,
+    }
+    assert secret_field_names(event) == []
+    assert (
+        leaks(
+            {**sentinels, "the adapter's token": GITHUB_SENTINEL}, journal.journal.path.read_bytes()
+        )
+        == []
+    )
+    assert journal.journal.unrecorded == []
 
 
 def test_the_secret_variables_are_the_ones_settings_reads() -> None:

@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from gora.adapters.ghcr import RegistryError
-from gora.adapters.github import AutoMerge, GitHubError
+from gora.adapters.github import AutoMerge, GitHubError, Status
 from gora.adapters.sigstore import Signed
 from gora.adapters.slack import SlackError
 from gora.domain.evidence import summary as summary_domain
@@ -36,7 +36,7 @@ from gora.services import summary as summary_service
 from gora.services.candidacy import SEPARATE_SHAPE
 from gora.services.notifier import Notifier
 from gora.services.reconcile import Reconciliation
-from tests.integration.test_changes import PROJECT, History
+from tests.integration.test_changes import PROJECT, History, declaration
 from tests.integration.test_git_adapter import GIT
 from tests.integration.test_identifiers_against_git import hermetic_git_env
 from tests.reconcile_fakes import (
@@ -150,11 +150,22 @@ class World:
         (bundle,) = self.attached[digest]
         return self.summaries[bundle].payload
 
-    def advance(self, message: str, put: dict[str, bytes] | None = None) -> str:
-        """A commit on ``main``, which both hosts then see as its head."""
-        sha = self.history.timeline.commit(message, put)
+    def advance(
+        self,
+        message: str,
+        put: dict[str, bytes] | None = None,
+        *,
+        drop: tuple[str, ...] = (),
+        finished: bool = False,
+    ) -> str:
+        """A commit on ``main``, which both hosts then see as its head. With ``finished`` the
+        reporters have reported every verification of the stage green on it, as they do for the
+        commit that set an entry."""
+        sha = self.history.timeline.commit(message, put, drop)
         self.host.head = sha
         self.promotions.move_main(sha)
+        if finished:
+            self.promotions.finish(sha)
         return sha
 
     def state_text(self, version: str, digest: str, *, commit: int = 3) -> str:
@@ -169,13 +180,23 @@ class World:
             written_by=WRITTEN_BY,
         )
 
-    def merge(self, version: str = "0.1.0-rc", digest: str = DIGEST1, number: int = 1) -> str:
-        """The squash commit of a promotion as the host makes it: GORA's subject and trailer."""
+    def merge(
+        self,
+        version: str = "0.1.0-rc",
+        digest: str = DIGEST1,
+        number: int = 1,
+        *,
+        finished: bool = True,
+    ) -> str:
+        """The squash commit of a promotion as the host makes it: GORA's subject and trailer. The
+        holding has finished its verifications unless ``finished`` says not."""
         each = Promotion("dev", "api", version, digest)
         message = f"{promotion.squash_headline('dev', 'api', version, number)}\n\n"
         message += promotion.trailer(each)
         return self.advance(
-            message, {"state/dev/api.yaml": self.state_text(version, digest).encode()}
+            message,
+            {"state/dev/api.yaml": self.state_text(version, digest).encode()},
+            finished=finished,
         )
 
     def run(self, **given: Any) -> Reconciliation:
@@ -370,6 +391,7 @@ def test_an_auto_stage_takes_the_newest_candidate_and_an_approval_stage_the_olde
     approval.advance(
         "promote(dev): api 0.1.0-rc (#1)\n",
         {"state/dev/api.yaml": approval.state_text("0.1.0-rc", DIGEST1).encode()},
+        finished=True,
     )
     approval.promotions.open.clear()
     approval.promotions.closed.clear()
@@ -1204,3 +1226,374 @@ def test_a_version_that_is_not_a_version_is_the_caller_s_error(world: World) -> 
         world.run(written_by="not set")
 
     assert world.host.calls == []
+
+
+# --- 11. one version at a time: the holding -------------------------------------------------------
+#
+# The test policy lists two verifications for ``dev``: ``deploy``, reported by
+# ``app/argocd-notifications``, and ``integration``, by ``app/cally-ci``. A status counts when it
+# is on the commit that set the entry, with the context ``dev/api/<name>`` and the login
+# ``<slug>[bot]`` of its reporter; ``FakePromotions.report`` and ``finish`` make them.
+
+
+def holding_events(world: World) -> list[dict[str, Any]]:
+    return [e["details"] for e in world.audit.events if e["action"] == "holding"]
+
+
+def holds_unfinished(world: World, *, newer: bool = True) -> str:
+    """The stage holds ``0.1.0-rc``, set by a commit no reporter has reported on; a newer eligible
+    candidate is registered unless ``newer`` says not. Returns the setting commit."""
+    setting = world.merge(finished=False)
+    if newer:
+        world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    return setting
+
+
+def test_a_holding_that_has_not_finished_opens_nothing(
+    world: World, evidence: StubEvidence
+) -> None:
+    setting = holds_unfinished(world)
+
+    found = world.run()
+
+    pair = first(found)
+    assert (pair.stage, pair.artifact, pair.outcome) == ("dev", "api", "verifying")
+    assert pair.reason == (
+        "the version dev holds, 0.1.0-rc, has not finished its verifications: "
+        "deploy none, integration none"
+    )
+    assert (pair.version, pair.digest, pair.pull_request, pair.commit) == (None, None, None, None)
+    assert found.problems == () and found.warnings == ()
+    assert [(p.stage, p.outcome) for p in found.pairs[1:]] == [
+        ("qa", "not-built"),
+        ("staging", "not-built"),
+        ("prod", "not-built"),
+    ]
+    # Nothing is written, nothing announced, and nothing read of any candidate: the tags are
+    # listed (which decides ``in-sync``) and none is read by name; no evidence is checked.
+    fake = world.promotions
+    assert fake.writes == [] and world.poster.posted == []
+    assert [call for call in world.host.calls if call.startswith("tag ")] == []
+    assert [call for call in world.host.calls if call.startswith("tag_names")] != []
+    assert evidence.calls == []
+    # What was read: whether a pull request is open, and the statuses of the setting commit once.
+    assert [c for c in fake.calls if c.startswith("commit_statuses")] == [
+        f"commit_statuses {setting} complete"
+    ]
+    assert "closed_pull_request" not in " ".join(fake.calls)
+    # The same run, once the holding finishes, opens the newer candidate.
+    fake.finish(setting)
+    again = first(world.run())
+    assert (again.outcome, again.version) == ("opened", "0.2.0-rc")
+
+
+def test_a_dry_run_of_a_holding_that_has_not_finished_is_verifying_and_journalled(
+    world: World,
+) -> None:
+    holds_unfinished(world)
+
+    found = world.run(dry_run=True)
+
+    assert first(found).outcome == "verifying"
+    assert world.promotions.writes == []
+    assert len(holding_events(world)) == 1
+
+
+def test_one_red_verification_finishes_the_holding(world: World) -> None:
+    setting = holds_unfinished(world)
+    world.promotions.report(setting, "integration", "failure")  # and ``deploy``: no status
+
+    found = world.run()
+
+    pair = first(found)
+    assert (pair.outcome, pair.version, pair.digest) == ("opened", "0.2.0-rc", DIGEST2)
+    (event,) = holding_events(world)
+    assert (event["finished"], event["verified"]) == (True, False)
+
+
+@pytest.mark.parametrize("states", [("failure", "success"), ("success", "failure")])
+def test_a_red_status_beside_a_newer_green_one_is_red(
+    world: World, states: tuple[str, str]
+) -> None:
+    """Whichever the host lists first: the union is red over green, and no order or time is read."""
+    setting = holds_unfinished(world)
+    fake = world.promotions
+    fake.report(setting, "deploy", "success")
+    for state in states:  # each one listed before the one before it
+        fake.report(setting, "integration", state)
+
+    found = world.run(dry_run=True)
+
+    assert first(found).outcome == "opened"
+    (event,) = holding_events(world)
+    assert event["results"] == [
+        {"verification": "deploy", "result": "green"},
+        {"verification": "integration", "result": "red"},
+    ]
+    assert (event["finished"], event["verified"]) == (True, False)
+
+
+def test_a_status_from_another_creator_is_not_counted(world: World) -> None:
+    setting = holds_unfinished(world)
+    fake = world.promotions
+    fake.report(setting, "deploy", "success")
+    # A person's, the App's own name, another App's, and a status with no creator: none is the
+    # reporter's, whatever its state. Not green, and a red from one of them finishes nothing.
+    for creator in ("octocat", "cally-ci", "other-ci[bot]"):
+        fake.report(setting, "integration", "success", creator=creator)
+        fake.report(setting, "integration", "failure", creator=creator)
+    fake.statuses[setting].insert(0, Status(context="dev/api/integration", state="failure"))
+
+    found = world.run()
+
+    assert first(found).outcome == "verifying"
+    assert first(found).reason is not None
+    assert first(found).reason.endswith("deploy green, integration none")
+    (event,) = holding_events(world)
+    assert (event["finished"], event["verified"]) == (False, False)
+    # The reporter's own, once it reports, counts.
+    fake.report(setting, "integration", "success")
+    assert first(world.run(dry_run=True)).outcome == "opened"
+
+
+def test_a_status_of_another_context_is_not_counted(world: World) -> None:
+    setting = holds_unfinished(world)
+    fake = world.promotions
+    fake.finish(setting)
+    # Reported on the right commit by the right reporters, but for another stage, artifact or
+    # name: they are no result of this holding.
+    fake.statuses[setting] = [
+        Status(context=s.context.replace("dev/api/", "qa/api/"), state=s.state, creator=s.creator)
+        for s in fake.statuses[setting]
+    ]
+
+    assert first(world.run()).outcome == "verifying"
+    fake.statuses[setting] = [
+        Status(context=s.context.replace("qa/api/", "dev/web/"), state=s.state, creator=s.creator)
+        for s in fake.statuses[setting]
+    ]
+    assert first(world.run()).outcome == "verifying"
+
+
+def test_a_status_on_a_commit_before_the_setting_commit_is_not_counted(
+    world: World,
+) -> None:
+    # The verifications reported on earlier commits of ``main``, the one before the setting
+    # commit among them.
+    world.promotions.finish(world.c[3])
+    world.promotions.finish(world.c[7])
+    setting = holds_unfinished(world)
+
+    found = world.run()
+
+    assert first(found).outcome == "verifying"
+    assert [c for c in world.promotions.calls if c.startswith("commit_statuses")] == [
+        f"commit_statuses {setting} complete"
+    ]
+
+
+def test_a_status_on_a_later_commit_is_not_counted(world: World) -> None:
+    setting = holds_unfinished(world)
+    later = world.advance("docs: the readme again", {"README.md": b"readme 3"})
+    world.promotions.finish(later)  # the entry is unchanged on it, and it is the head
+
+    found = world.run()
+
+    assert first(found).outcome == "verifying"
+    assert [c for c in world.promotions.calls if c.startswith("commit_statuses")] == [
+        f"commit_statuses {setting} complete"
+    ]
+
+
+def test_the_setting_commit_is_the_last_commit_that_changed_the_file(world: World) -> None:
+    first_setting = holds_unfinished(world)
+    # A later commit rewrites the file with an equal ``spec`` (only ``writtenBy`` differs): a new
+    # setting commit, which carries no ``Gora-promotion`` trailer, and nothing here checks that.
+    text = promotion.state_file(
+        Promotion("dev", "api", "0.1.0-rc", DIGEST1),
+        image=IMAGE,
+        source_commit=world.c[3],
+        vsa=summary_service.vsa_digest(world.payload(DIGEST1)),
+        policy=policy_digest_at(world.history, world.host.head),
+        time=NOW,
+        written_by="0.5.1",
+    )
+    assert text != world.state_text("0.1.0-rc", DIGEST1)
+    rewritten = world.advance("chore: rewrite the entry", {"state/dev/api.yaml": text.encode()})
+    world.advance("docs: the readme again", {"README.md": b"readme 3"})
+    fake = world.promotions
+
+    fake.finish(first_setting)  # the commit before it: not counted
+    assert first(world.run()).outcome == "verifying"
+    assert fake.writes == []
+
+    fake.finish(rewritten)  # on it: counted
+    assert first(world.run()).outcome == "opened"
+    assert holding_events(world)[-1]["commit"] == rewritten
+
+
+def test_the_policy_at_the_setting_commit_names_the_verifications(
+    world: World, tmp_path: Path
+) -> None:
+    setting = world.merge(finished=False)
+    # After the setting commit the policy lists one more verification and names another reporter
+    # for ``integration``: neither is what the holding was set under.
+    changed = (
+        IDENTITY_POLICY.replace(
+            b"verify: [deploy, integration]", b"verify: [deploy, integration, contract]"
+        )
+        .replace(b"integration: app/cally-ci", b"integration: app/other-ci")
+        .replace(b"branchAgeDays: 30", b"branchAgeDays: 32")
+    )
+    assert changed != IDENTITY_POLICY
+    world.advance("chore: change the policy", {"release-policy.yaml": changed})
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    world.promotions.finish(setting)  # ``deploy`` and ``integration``, as the policy at the setting
+    # commit names them: ``contract`` is not required, and ``integration`` is cally-ci's
+
+    found = world.run(dry_run=True)
+
+    assert (first(found).outcome, first(found).version) == ("opened", "0.2.0-rc")
+    (event,) = holding_events(world)
+    assert [r["verification"] for r in event["results"]] == ["deploy", "integration"]
+    assert event["commit"] == setting
+
+    # The reporter the head names is not the one counted: its status on the setting commit does
+    # not finish a holding that was set under another.
+    other = build(tmp_path / "again", IDENTITY_POLICY)
+    again = other.merge(finished=False)
+    other.advance("chore: change the policy", {"release-policy.yaml": changed})
+    other.add_candidate("0.2.0-rc", 5, DIGEST2)
+    other.promotions.report(again, "deploy", "success")
+    other.promotions.report(again, "integration", "success", creator="other-ci[bot]")
+    assert first(other.run(dry_run=True)).outcome == "verifying"
+
+
+def test_a_setting_commit_whose_release_files_do_not_read_blocks_the_pair(world: World) -> None:
+    timeline = world.history.timeline
+    state = {"state/dev/api.yaml": world.state_text("0.1.0-rc", DIGEST1).encode()}
+    # The commit that set the entry also broke the policy; the next one restored it.
+    broken = timeline.commit(
+        "promote: break the policy", {**state, "release-policy.yaml": b"x: 1\n"}
+    )
+    world.promotions.finish(broken)
+    fixed = timeline.commit("chore: restore the policy", {"release-policy.yaml": IDENTITY_POLICY})
+    world.host.head = fixed
+    world.promotions.move_main(fixed)
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+
+    found = world.run()
+
+    assert (first(found).outcome, first(found).reason) == ("blocked", loop.SETTING_TREE_UNREADABLE)
+    assert world.promotions.writes == []
+    assert holding_events(world) == []
+
+
+def test_a_setting_commit_that_does_not_declare_the_artifact_blocks_the_pair(world: World) -> None:
+    timeline = world.history.timeline
+    state = {"state/dev/api.yaml": world.state_text("0.1.0-rc", DIGEST1).encode()}
+    gone = timeline.commit("promote: no declaration", state, drop=("artifacts/api/artifact.yaml",))
+    world.promotions.finish(gone)
+    declared = timeline.commit(
+        "feat: declare api", {"artifacts/api/artifact.yaml": declaration("api")}
+    )
+    world.host.head = declared
+    world.promotions.move_main(declared)
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+
+    found = world.run()
+
+    assert (first(found).outcome, first(found).reason) == (
+        "blocked",
+        loop.NOT_DECLARED_AT_SETTING,
+    )
+    assert world.promotions.writes == []
+
+
+def test_a_stage_that_holds_nothing_is_finished_and_reads_no_statuses(world: World) -> None:
+    found = world.run()
+
+    assert first(found).outcome == "opened"
+    assert [c for c in world.promotions.calls if c.startswith("commit_statuses")] == []
+    assert holding_events(world) == []
+
+
+def test_an_open_promotion_is_kept_while_the_holding_is_verifying(world: World) -> None:
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    opened = first(world.run())
+    assert (opened.outcome, opened.version) == ("opened", "0.2.0-rc")
+    # A person asked for the older one meanwhile: the stage now holds 0.1.0-rc, set by a commit
+    # nothing has reported on. The open pull request stays as it is handled today: its holding is
+    # not read, and it is brought to the new head of ``main``.
+    world.merge(finished=False)
+    fake = world.promotions
+    before = len(fake.calls)
+
+    found = world.run()
+
+    pair = first(found)
+    assert (pair.outcome, pair.version, pair.digest) == ("recomputed", "0.2.0-rc", DIGEST2)
+    assert pair.pull_request is not None and pair.pull_request.number == 1
+    assert [c for c in fake.calls[before:] if c.startswith("commit_statuses")] == []
+    assert holding_events(world) == []
+
+
+def test_an_approval_stage_whose_holding_has_not_finished_is_verifying(
+    approval: World, evidence: StubEvidence
+) -> None:
+    approval.merge(finished=False)
+    approval.add_candidate("0.2.0-rc", 5, DIGEST2)
+    fake = approval.promotions
+    # The approval guard is unmet too: GORA's App is unknown and the host requires no status.
+    fake.branch_rules_held = rules(gora=None)
+
+    found = approval.run(app_id=None)
+
+    pair = first(found)
+    assert (pair.outcome, pair.version) == ("verifying", None)
+    assert pair.reason is not None and pair.reason.endswith("deploy none, integration none")
+    assert fake.writes == []
+    assert [call for call in approval.host.calls if call.startswith("tag ")] == []
+    assert evidence.calls == []
+    assert len(holding_events(approval)) == 1
+
+
+def test_an_approval_stage_whose_holding_has_finished_reaches_the_guard(approval: World) -> None:
+    approval.merge(finished=True)
+    approval.add_candidate("0.2.0-rc", 5, DIGEST2)
+    approval.promotions.branch_rules_held = rules(gora=None)
+
+    found = approval.run()
+
+    assert (first(found).outcome, first(found).reason) == ("blocked", loop.NO_REQUIRED_STATUS)
+
+
+def test_each_holding_read_is_journalled(world: World) -> None:
+    setting = holds_unfinished(world)
+    fake = world.promotions
+    fake.report(setting, "deploy", "success")
+    fake.report(setting, "integration", "pending")
+
+    world.run(dry_run=True)
+
+    (event,) = [e for e in world.audit.events if e["action"] == "holding"]
+    assert event["details"] == {
+        "stage": "dev",
+        "artifact": "api",
+        "version": "0.1.0-rc",
+        "commit": setting,
+        "results": [
+            {"verification": "deploy", "result": "green"},
+            {"verification": "integration", "result": "neither"},
+        ],
+        "finished": False,
+        "verified": False,
+    }
+    assert [c for c in fake.calls if c.startswith("commit_statuses")] == [
+        f"commit_statuses {setting} complete"
+    ]
+    # One event for each read: a second run reads again, and a run that opens one holds its own.
+    fake.report(setting, "integration", "success")
+    world.run()
+    events = holding_events(world)
+    assert [(e["finished"], e["verified"]) for e in events] == [(False, False), (True, True)]

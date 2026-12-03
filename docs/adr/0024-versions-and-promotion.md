@@ -11,6 +11,7 @@
 **Amended:** 2026-10-16 — GORA's initial version is written `0.2.1-rc` (correction)
 **Amended:** 2026-11-30 — section 9: a sentence about tags that no longer exist is removed
 **Amended:** 2026-11-30 — section 2: a registry tag is a pointer, written check-then-act, never moved
+**Amended:** 2026-12-03 — sections 3 and 7: the setting commit only, the union of the counted statuses in place of the newest, and the reporter's rule
 
 ---
 
@@ -135,17 +136,35 @@ version `prod` held when this one entered it.
 ### 3. What a stage may take
 
 - **Verified in a stage.** A version is verified in a stage when, in the stage's latest holding
-  of it, every verification that the policy at the manifest commit setting the entry lists for
-  the artifact and stage has success as its newest status from its reporter. A status counts
-  only if it is on that commit, or on a later commit of `main` where the entry is unchanged, and
-  was created before the entry changed again. Every stage lists at least one verification for
-  every artifact. A version stays verified in a stage after the stage has moved on.
+  of it, the result of every verification that the policy at the setting commit lists for the
+  artifact and stage is green. The setting commit is the newest commit of `main` that changed
+  the entry's state file: the manifest commit that set the entry, which the CD system deploys.
+  A status counts for a verification
+  only if it is on the setting commit, has the context `<stage>/<artifact>/<name>` and is from
+  the reporter the policy at that commit names for it; a status on any other commit does not
+  count, and no creation time or order is read. The result of a verification is the union of
+  its counted statuses, red over green over neither: it is red when one of them is red, else
+  green when one is green, else neither. Here red is failure or error; pending, and no status,
+  are neither green nor red. So a result does not depend on where or when GORA looks, and a
+  holding that was finished stays finished as statuses are added. Every stage lists at least
+  one verification for every artifact. A version stays verified in a stage after the stage has
+  moved on.
 - **Finished in a stage.** The version a stage holds has finished its verifications when the
-  newest status of one of them is red, the newest status of every one is green, or it is
-  rejected. A stage that holds nothing for an artifact counts as finished, and as holding a
-  version older than any registered candidate. Every entry set before the artifact's first
+  result of one of them is red, the result of every one is green, or it is rejected. A stage
+  that holds nothing for an artifact counts as finished, and as holding a version older than any
+  registered candidate. Every entry set before the artifact's first
   registered candidate counts, wherever versions are compared, as older than any registered
   candidate, and a change between two such entries never makes the artifact held (section 6).
+- **What every reporter keeps.** The union is safe only because of two rules. A reporter posts
+  `failure` or `error` only for a check that ran to its end with a wrong result, and a check
+  that did not take place posts nothing or `pending`: without that rule a transient state of a
+  CD system (Degraded while it rolls out) would be red for good. And a reporter posts at most
+  one final status for each holding and verification: a retry is a fix and a new candidate,
+  never a repost that repaints the old result, and without that rule the host deleting statuses
+  by age (ADR-027 section 2) would delete a red before a later green and the holding would turn
+  verified. `gora-verify` keeps both (`.github/workflows/verify.yml`: `failure` only for a
+  check that ran to its end, and a holding checked once), and `gora reconcile` reads "finished"
+  by the same counted statuses on the setting commit that `verify.yml` reads.
 - **Offered.** A version is offered to a stage when all of these hold:
   - it is not rejected;
   - it is newer, in the order of registration, than the version the stage holds;
@@ -250,8 +269,14 @@ kind B rollback also leaves an artifact retiring or retired since the named stat
   policy names (ADR-023 section 8), and "verified" is computed from commit statuses alone, so any
   run computes it again from the code host.
 - Argo CD reports `deploy` like any reporter: its notifications controller posts the commit
-  status on the revision it synced, from a dedicated identity. GORA's read-only Argo CD adapter
-  shows an application's health in `gora status`; it does not stand in for a verification.
+  status on the revision it synced, from a dedicated identity. That status is counted only when
+  the revision is the setting commit (section 3); a status on a later revision is not counted,
+  and the holding stays `verifying` (it fails closed). The way out is a CD adapter that brings
+  the status to the setting commit: it maps the synced revision to its setting commit, checks
+  that the entry there equals the entry on the setting commit, and posts the status on the
+  setting commit (ADR-023 section 8 as amended). It is built when the first project with Argo CD
+  is connected, not in Milestone 3. GORA's read-only Argo CD adapter shows an application's
+  health in `gora status`; it does not stand in for a verification.
 
 *Amended 2026-10-09 (ADR-027 section 2):* "computed from commit statuses alone" is replaced: from
 the statuses while the host keeps them, and from GORA's signed attestations of each result on the

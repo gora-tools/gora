@@ -33,7 +33,10 @@ name: Verify
 # step `check` acts on the holdings read, and the step `finish` is red when any stage was not read
 # or not checked. A holding is checked once: the step does nothing for a stage whose setting
 # commit has a final status of the context from `gora-verify[bot]`; a pending one, or one from
-# another creator, does not count.
+# another creator, does not count. That is the rule `gora reconcile` reads "finished" by (ADR-024
+# section 3): a counted status is on the setting commit, of the exact context and from the exact
+# creator, and any final state of it is a decision, so the loop and this file mean one thing. The
+# statuses are selected by those exact fields inside jq, not split from a line afterwards.
 #
 # The job `smoke` is the one job of this file that mints the App token of `gora-verify`, once, with
 # the App's own two permissions: `statuses: write` for the status, and `metadata: read`. It is made
@@ -206,14 +209,20 @@ jobs:
               continue
             fi
             context="${stage}/gora/smoke"
-            if ! statuses=$(gh api --paginate "repos/gora-tools/gora/commits/${commit}/statuses" \
-              --jq '.[] | "\(.context) \(.creator.login) \(.state)"' < /dev/null); then
+            # The counted statuses are selected inside jq by exact equality of the context and
+            # the creator's login, and only their `.state` is printed, one for each line: no line
+            # holds two fields, so nothing is split, and a context that holds spaces cannot be
+            # read as other fields. `gh api --jq` has no `--arg`, so the context is written into
+            # the filter. That is safe because the stage is one of the literal STAGES of the step
+            # `read`, of the grammar of a stage name, and never a value of the host or the clone.
+            filter=".[] | select(.context == \"${context}\" and .creator.login == \"gora-verify[bot]\") | .state"
+            if ! states=$(gh api --paginate "repos/gora-tools/gora/commits/${commit}/statuses" \
+              --jq "$filter" < /dev/null); then
               undone "the statuses of the setting commit could not be read"
               continue
             fi
-            if printf '%s\n' "$statuses" | awk -v context="$context" '
-              $1 == context && $2 == "gora-verify[bot]" &&
-                ($3 == "success" || $3 == "failure" || $3 == "error") { found = 1 }
+            if printf '%s\n' "$states" | awk '
+              $1 == "success" || $1 == "failure" || $1 == "error" { found = 1 }
               END { exit !found }'; then
               echo "${context} is finished on ${commit:0:12}: nothing to do"
               echo "${stage} finished" >> "$results"
