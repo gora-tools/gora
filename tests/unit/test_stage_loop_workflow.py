@@ -614,7 +614,7 @@ GIT = shutil.which("git")
 OTHER_DIGEST = "sha256:" + "1" * 64
 OTHER_IMAGE = f"ghcr.io/gora-tools/gora@{OTHER_DIGEST}"
 VERSION_TAG = f"v{PIPELINE_VERSION}"
-ANOTHER_VERSION = "0.6.2-rc"
+ANOTHER_VERSION = "0.7.1-rc"
 PEELED = f"{PIPELINE_VERSION}^{{tag}}"
 AFTER_THE_TRAILER = "Fixes: a-line-after-the-trailer-7f3a9c"
 # The repositories the guard is run in, named by what their tag is.
@@ -1145,14 +1145,14 @@ DEFECTS: list[tuple[str, Callable[[str], str], list[str]]] = [
     ("the-token-before-the-version-guard", _token_before_the_version_guard, ["order"]),
     ("no-version-guard", _without_the_version_guard, ["order", "version"]),
     # one image by digest, and its version
-    ("image-by-a-tag", _replace(PIPELINE_IMAGE, "ghcr.io/gora-tools/gora:0.6.1-rc"), ["image"]),
+    ("image-by-a-tag", _replace(PIPELINE_IMAGE, "ghcr.io/gora-tools/gora:0.7.0-rc"), ["image"]),
     (
         "image-by-another-digest",
         _replace(PIPELINE_IMAGE, PIPELINE_IMAGE[:-1] + "1"),
         ["image"],
     ),
-    ("another-version", _replace("GORA_VERSION: 0.6.1-rc", "GORA_VERSION: 0.6.2-rc"), ["image"]),
-    ("no-version", _replace("  GORA_VERSION: 0.6.1-rc\n", ""), ["image", "loop"]),
+    ("another-version", _replace("GORA_VERSION: 0.7.0-rc", "GORA_VERSION: 0.7.1-rc"), ["image"]),
+    ("no-version", _replace("  GORA_VERSION: 0.7.0-rc\n", ""), ["image", "loop"]),
     (
         "image-set-in-a-job",
         _replace(

@@ -57,12 +57,12 @@ on:
 permissions: {}
 
 env:
-  # The image of v0.6.1-rc, registered on e85d224 (the merge of #221) by Candidate run
-  # 46812282117: the pipeline's one image, by digest and by no tag, the same as candidate.yml's and
+  # The image of v0.7.0-rc, registered on 28958a2 (the merge of #227) by Candidate run
+  # 47184784783: the pipeline's one image, by digest and by no tag, the same as candidate.yml's and
   # attest.yml's, and its version, which the step `version` holds to the rc tag. No job or step
   # sets either.
-  IMAGE: ghcr.io/gora-tools/gora@sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8
-  GORA_VERSION: 0.6.1-rc
+  IMAGE: ghcr.io/gora-tools/gora@sha256:2f710aea68f63a5c6fc54a7dfa69b48737629d0169975aa3e14e3e7e0d59f66f
+  GORA_VERSION: 0.7.0-rc
 
 jobs:
   # The first job of the run. It checks out nothing and holds no permission: it reads the ref the
