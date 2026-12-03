@@ -50,7 +50,7 @@ on:
     branches: [main]
   status:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 # Nothing by default; the job `reconcile` asks for what it needs.

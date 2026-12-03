@@ -1,0 +1,266 @@
+name: Verify
+
+# Gate-defining file (ADR-0016 rule 7). It runs the verification `smoke` of every stage that holds
+# a version of GORA, as the reporter `app/gora-verify` of release-policy.yaml (ADR-024 section 3,
+# ADR-023 section 8): for each stage whose entry `state/<stage>/gora.yaml` exists, it pulls the
+# digest the stage holds, runs it read-only and offline, checks that the revision it prints is the
+# one its rc tag names, and posts the commit status `<stage>/gora/smoke` on the commit of `main`
+# that set the entry. Without that status no holding finishes its verifications, and the stage
+# loop never offers the version to the next stage.
+#
+# What starts it: the end of each Candidate run on main, whatever its conclusion (every push to
+# main ends in one, the merge of a promotion included), twice an hour off the start of the hour, as
+# a re-check that holds back and batches nothing (L20), and a person's dispatch. No `status`
+# trigger: the status it posts would start it again. No other trigger.
+#
+# What it checks is the image the stage holds, not the pipeline's: the file names no image of its
+# own and runs no GORA command from the pipeline's. The step `read` reads what each stage holds
+# with the runner's git on the clone as data: the commit that set the entry, its one trailer
+# `Gora-promotion: <stage> gora <version> <digest>`, and the annotated rc tag of that version, whose
+# message ends with `Gora-candidate: gora <version> <digest>` and whose commit is the revision the
+# image must print. Anything else was not set by a promotion of GORA (L16): the job is red and no
+# status is posted. That the trailer agrees with the file's content is `merge_check`'s, on every
+# merge (`gora reconcile --head`), and is not compared here. Nothing of the checkout runs: no
+# script, no `make`, no `uv`, no local action.
+#
+# `failure` is posted only for a check that ran to its end with a wrong result: the image ran and
+# exited non-zero (126 and 127, a command the image cannot invoke, among them), or printed no
+# revision or another one. A check that did not take place is a red job and no status, so a holding
+# stays verifying, never failed, when the runner or the host fails: no trailer or tag as above, the
+# pull failed, `docker run` exited 125 (Docker's own error), the token step failed, the read of the
+# statuses failed, the post failed. The stages are handled in turn, and one whose check did not
+# take place stops no other: the step `read` records what each stage holds and exits green, the
+# step `check` acts on the holdings read, and the step `finish` is red when any stage was not read
+# or not checked. A holding is checked once: the step does nothing for a stage whose setting
+# commit has a final status of the context from `gora-verify[bot]`; a pending one, or one from
+# another creator, does not count.
+#
+# The job `smoke` is the one job of this file that mints the App token of `gora-verify`, once, with
+# the App's own two permissions: `statuses: write` for the status, and `metadata: read`. It is made
+# by the App's client ID and reaches `gh` only as `GH_TOKEN`, never on a command line. GORA's own
+# App, its key and its Slack settings appear nowhere in this file.
+#
+# The risk this accepts: the App's private key can be read by every step of the job `smoke`,
+# because the runner holds every secret a job references for the whole job, and the App's token can
+# post commit statuses on this repository, which is what the policy trusts the reporter for. The
+# order of the steps changes none of that: the token is minted after the git reads and before the
+# first call of the host only to shorten its life. The risk is bounded by what runs: the image of a
+# stage by digest, read-only and offline, one action pinned by commit beside the checkout, the
+# runner's git, docker and gh, and an environment that only main reaches.
+#
+# The job never uses the token of Actions: no `github.token`, no `secrets.GITHUB_TOKEN`.
+# tests/unit/test_verify_workflow.py holds this file.
+
+on:
+  workflow_run:
+    workflows: [Candidate]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "23,53 * * * *"
+  workflow_dispatch:
+
+# Nothing by default; the job `smoke` asks for what it needs.
+permissions: {}
+
+jobs:
+  # The first job of the run. It checks out nothing and holds no permission: it reads the ref the
+  # run was started on, as the guard of stage-loop.yml does.
+  guard:
+    name: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Refuse any ref but main
+        id: guard
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::${GITHUB_REF:-(no ref)} is not refs/heads/main." \
+              "GORA verifies the holdings of main and nowhere else."
+            exit 1
+          fi
+          echo "verifying the holdings of ${GITHUB_REF}"
+
+  # One run at a time and none cancelled: a newer run that is waiting replaces an older one that
+  # is waiting, which loses nothing, since each run reads the holdings itself.
+  smoke:
+    name: smoke
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: gora-verify
+    permissions:
+      contents: read
+    concurrency:
+      group: verify-smoke
+      cancel-in-progress: false
+    steps:
+      # The whole history and the tags, as the step `read` reads them, and no credential left in
+      # it. It is data, and nothing in it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What each stage holds, from the clone: the commit that set its entry, the one trailer of
+      # that commit, and the annotated rc tag of the version it names. STAGES are the stages of the
+      # policy whose verification for gora lists `smoke`, in its order, and the test holds the
+      # list equal to the one GORA's loader derives from the release files. The outcome of each
+      # stage is a line of the file: nothing held, a holding, or not read. The step exits green:
+      # it makes no call of the host, and the token is made after it.
+      - name: Read what each stage holds
+        id: read
+        shell: bash
+        env:
+          STAGES: dev staging prod
+        run: |
+          holdings="${RUNNER_TEMP}/smoke-holdings"
+          : > "$holdings"
+          unread() {
+            echo "::error::${stage}: $1"
+            echo "${stage} unread" >> "$holdings"
+          }
+          for stage in $STAGES; do
+            file="state/${stage}/gora.yaml"
+            if ! git cat-file -e "HEAD:${file}" 2>/dev/null; then
+              echo "${stage} none" >> "$holdings"
+              echo "${stage} holds nothing of gora"
+              continue
+            fi
+            commit=$(git log -1 --format=%H -- "$file") || commit=
+            if ! [[ "$commit" =~ ^[0123456789abcdef]{40}$ ]]; then
+              unread "no commit of main set the entry"
+              continue
+            fi
+            trailers=$(git log -1 --format='%(trailers:key=Gora-promotion,valueonly)' "$commit") || trailers=
+            count=$(printf '%s\n' "$trailers" | awk 'NF { n++ } END { print n + 0 }')
+            if [ "$count" != 1 ]; then
+              unread "the commit that set the entry has ${count} Gora-promotion trailers, not one"
+              continue
+            fi
+            value=$(printf '%s\n' "$trailers" | awk 'NF { print; exit }')
+            pattern="^${stage} gora ([0-9]+\.[0-9]+\.[0-9]+-rc) (sha256:[0123456789abcdef]{64})$"
+            if ! [[ "$value" =~ $pattern ]]; then
+              unread "the trailer is not of this stage and gora, with an rc version and a digest"
+              continue
+            fi
+            version=${BASH_REMATCH[1]}
+            digest=${BASH_REMATCH[2]}
+            tag="refs/tags/v${version}"
+            kind=$(git cat-file -t "$tag" 2>/dev/null) || kind=
+            if [ "$kind" != "tag" ]; then
+              unread "the rc tag of the version is not an annotated tag of the clone"
+              continue
+            fi
+            last=$(git cat-file tag "$tag" | awk 'NF { line = $0 } END { print line }')
+            if [ "$last" != "Gora-candidate: gora ${version} ${digest}" ]; then
+              unread "the message of the rc tag does not end with the trailer of this digest"
+              continue
+            fi
+            revision=$(git rev-parse "${tag}^{commit}") || revision=
+            if ! [[ "$revision" =~ ^[0123456789abcdef]{40}$ ]]; then
+              unread "the rc tag names no commit"
+              continue
+            fi
+            echo "${stage} held ${commit} ${version} ${digest} ${revision}" >> "$holdings"
+            echo "${stage} holds gora ${version}, set by ${commit:0:12}"
+          done
+
+      # GORA's verification reporter, the App `gora-verify`, for the one repository, with its own
+      # two permissions. Minted after the git reads and before the first call of the host.
+      - name: Make the App's installation token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GORA_VERIFY_CLIENT_ID }}
+          private-key: ${{ secrets.GORA_VERIFY_PRIVATE_KEY }}
+          owner: gora-tools
+          repositories: gora
+          permission-statuses: write
+          permission-metadata: read
+
+      # For each holding read: do nothing when the setting commit has a final status of the
+      # context from `gora-verify[bot]`; otherwise pull the digest, run it read-only and offline,
+      # compare the revision it prints, and post the status on the setting commit. Every value
+      # reaches the script through env, and the token reaches `gh` only as GH_TOKEN. A stage whose
+      # check did not take place is recorded and the next is handled; the step `finish` is red for
+      # it.
+      - name: Check each holding and report it
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TARGET_URL: ${{ github.server_url }}/gora-tools/gora/actions/runs/${{ github.run_id }}
+        run: |
+          holdings="${RUNNER_TEMP}/smoke-holdings"
+          results="${RUNNER_TEMP}/smoke-results"
+          image=ghcr.io/gora-tools/gora
+          : > "$results"
+          undone() {
+            echo "::error::${stage}: $1"
+            echo "${stage} not-checked" >> "$results"
+          }
+          while read -r stage state commit version digest revision; do
+            if [ "$state" != "held" ]; then
+              continue
+            fi
+            context="${stage}/gora/smoke"
+            if ! statuses=$(gh api --paginate "repos/gora-tools/gora/commits/${commit}/statuses" \
+              --jq '.[] | "\(.context) \(.creator.login) \(.state)"' < /dev/null); then
+              undone "the statuses of the setting commit could not be read"
+              continue
+            fi
+            if printf '%s\n' "$statuses" | awk -v context="$context" '
+              $1 == context && $2 == "gora-verify[bot]" &&
+                ($3 == "success" || $3 == "failure" || $3 == "error") { found = 1 }
+              END { exit !found }'; then
+              echo "${context} is finished on ${commit:0:12}: nothing to do"
+              echo "${stage} finished" >> "$results"
+              continue
+            fi
+            if ! docker pull "${image}@${digest}" < /dev/null; then
+              undone "the image could not be pulled"
+              continue
+            fi
+            code=0
+            output=$(docker run --rm --read-only --network none "${image}@${digest}" version \
+              < /dev/null) || code=$?
+            printf '%s\n' "$output"
+            if [ "$code" = 125 ]; then
+              undone "the container could not be created"
+              continue
+            fi
+            outcome=success
+            reason=passed
+            if [ "$code" != 0 ]; then
+              outcome=failure
+              reason="failed: exit ${code}"
+            elif [ "$(printf '%s\n' "$output" | awk '/^revision:/')" != "revision: ${revision}" ]; then
+              outcome=failure
+              reason="failed: wrong revision"
+            fi
+            if ! gh api -X POST "repos/gora-tools/gora/statuses/${commit}" \
+              -f "state=${outcome}" -f "context=${context}" \
+              -f "description=gora ${version}: smoke ${reason}" \
+              -f "target_url=${TARGET_URL}" < /dev/null > /dev/null; then
+              undone "the status could not be posted"
+              continue
+            fi
+            echo "posted ${context} ${outcome} on ${commit:0:12}"
+            echo "${stage} posted" >> "$results"
+          done < "$holdings"
+
+      # Red when a stage was not read or its check did not take place, after every stage has been
+      # handled.
+      - name: Fail for a holding that was not checked
+        id: finish
+        shell: bash
+        run: |
+          unread=$(awk '$2 == "unread" { print $1 }' "${RUNNER_TEMP}/smoke-holdings")
+          undone=$(awk '$2 == "not-checked" { print $1 }' "${RUNNER_TEMP}/smoke-results")
+          if [ -n "$unread" ] || [ -n "$undone" ]; then
+            echo "::error::a holding was not read or its check did not take place:" $unread $undone
+            exit 1
+          fi
+          echo "every holding was read and checked"

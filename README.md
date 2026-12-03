@@ -45,7 +45,7 @@ Under active development. The model is decided; what is built and what is not ye
 [release-model section 13](docs/architecture/release-model.md#13-where-gora-is-today). The
 milestones are in [ADR-009](docs/adr/0009-mvp-scope-and-milestones.md). GORA's own release files
 are `release-policy.yaml`, `artifacts/gora/artifact.yaml` and `.github/CODEOWNERS` (ADR-026
-section 16); no stage holds a version of GORA yet: the first state file is the first promotion
+section 16); `dev` holds a version of GORA: the first state file was the first promotion
 into `dev`, of the newest eligible candidate; candidates registered before `attest.yml` carry no
 verification summary and are never eligible. CI is the gate every change passes, on native `linux/amd64` and
 `linux/arm64`; `make verify` runs the checks of its `check` and `test` jobs locally, and
@@ -104,6 +104,11 @@ records the GORA that wrote it, so a run that writes needs one) and the Slack se
 `.github/workflows/stage-loop.yml` runs it from the pipeline's image by digest, on `main`, at
 the end of each Candidate run, on a status of a verification the policy names, every 30 minutes
 and on a person's dispatch.
+`.github/workflows/verify.yml` runs no GORA command: its job `smoke` is the reporter
+`app/gora-verify` of the policy. It reads what each stage holds of `gora` from the trailer of the
+commit that set it and from the rc tag, runs the digest the stage holds read-only and offline,
+and posts the commit status `<stage>/gora/smoke` on that commit with the token of the App
+`gora-verify` (`statuses: write` and `metadata: read`), `failure` only for a check that ran.
 `gora register` without `--dry-run` also needs `GORA_REGISTRY_TOKEN` for the registry tag it
 adds to the digest: a registry write is made with the pipeline token of the release repository
 (L22), which `candidate.yml` sets from `${{ github.token }}` in the env of the step that runs
