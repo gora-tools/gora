@@ -31,6 +31,8 @@ Dockerfile, beside the base digest (ADR-011)
 in its description (ADR-022)
 **Amended:** 2026-11-28 — buildx and crane come from the gate images (TESTING rule 3)
 **Amended:** 2026-12-01 — rule 3: the non-test modules are the lists in tests/conftest.py
+**Amended:** 2026-12-02 — rule 7: the check runs only under the repository's Actions policy for
+`pull_request_target`
 
 ---
 
@@ -199,7 +201,10 @@ not reported as evidence.
    The check's signal is the **commit status `gate-change`** on the PR's head commit (amended
    2026-10-02), not the result of its workflow job: a status on the head is what a ruleset can
    require. It becomes a required status in a ruleset after its first live run, and a human
-   makes that change.
+   makes that change. The check runs only while the repository's Actions policy allows
+   `gate-change.yml` the event `pull_request_target`; without it GitHub does not start the
+   workflow, no status is posted, and the required `gate-change` keeps every pull request from
+   merging. The policy is a person's setting, recorded in gora-infra ADR-0002.
 
 The way to measure falsifiability is the one used here: hand-written mutants (1–2 per
 function) plus defect-injection probes per gate step, with the numbers recorded. The
