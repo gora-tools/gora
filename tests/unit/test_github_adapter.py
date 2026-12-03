@@ -270,6 +270,7 @@ OPERATIONS = {
     "compare": lambda a: a.compare("main", BRANCH),
     "file_at": lambda a: a.file_at("state/dev/gora.yaml", "main"),
     "commit_statuses": lambda a: a.commit_statuses(COMMIT),
+    "commit_statuses_complete": lambda a: a.commit_statuses(COMMIT, complete=True),
 }
 
 
@@ -2109,6 +2110,101 @@ def test_the_statuses_of_a_commit_are_listed_as_the_host_lists_them() -> None:
             routes.adapter().commit_statuses(COMMIT)
 
 
+def _status(context: str, state: str, creator: Any = "gora-verify[bot]") -> dict[str, Any]:
+    """A status as the host lists it, with the creator a person or an App made it as."""
+    return {
+        "context": context,
+        "state": state,
+        "creator": None if creator is None else {"login": creator, "type": "Bot"},
+        "description": "gora 0.6.1-rc: smoke passed",
+    }
+
+
+def test_commit_statuses_read_the_creator() -> None:
+    seen: list[httpx2.Request] = []
+    answer = [
+        _status("dev/gora/smoke", "success"),
+        _status("dev/gora/smoke", "failure", "octocat"),
+        _status("dev/gora/other", "pending", None),  # ``creator: null``
+    ]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=answer)
+
+    found = _adapter(handler).commit_statuses(COMMIT, complete=True)
+
+    assert [(s.context, s.state, s.creator) for s in found] == [
+        ("dev/gora/smoke", "success", "gora-verify[bot]"),
+        ("dev/gora/smoke", "failure", "octocat"),
+        ("dev/gora/other", "pending", None),
+    ]
+    # One page of the most the host gives, so that no status is left on a second one.
+    (request,) = seen
+    assert request.url.path == f"/repos/{REPO}/commits/{COMMIT}/statuses"
+    assert dict(request.url.params) == {"per_page": "100"}
+
+
+def test_commit_statuses_refuse_a_second_page() -> None:
+    """The holding read needs every status of the commit: an answer with a ``Link`` header would
+    hide some, so the check cannot complete, as the tag names' does not (the value is not shown)."""
+    paged = httpx2.Response(
+        200,
+        json=[_status("dev/gora/smoke", "success")],
+        headers={"link": '<https://x>; rel="next"'},
+    )
+
+    with pytest.raises(GitHubError, match="Link header") as info:
+        _adapter(lambda r: paged).commit_statuses(COMMIT, complete=True)
+
+    assert "every status of its commit" in str(info.value)
+    assert "dev/gora/smoke" not in str(info.value)
+
+
+def test_the_closed_pull_request_read_answers_from_its_first_page() -> None:
+    """A closed pull request's head collects GORA's status on every run, and the newest is first:
+    its read keeps today's first page, with no refusal of a ``Link`` header and no creator read,
+    so it cannot fail every run once a head passes 100 statuses."""
+    seen: list[httpx2.Request] = []
+    answer = [_status("gora", "failure", "gora-release[bot]") | {"creator": "malformed"}]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        link = {"link": '<https://x>; rel="next"'}
+        if request.url.path.endswith("/statuses"):
+            return httpx2.Response(200, json=answer, headers=link)
+        return httpx2.Response(200, json=[_closed()], headers=link)
+
+    adapter = _adapter(handler)
+
+    closed = adapter.closed_pull_request(BRANCH)
+    found = adapter.commit_statuses(COMMIT)
+
+    assert closed is not None and closed.number == 5
+    assert [(s.context, s.state, s.creator) for s in found] == [("gora", "failure", None)]
+    assert dict(seen[-1].url.params) == {}
+
+
+@pytest.mark.parametrize(
+    "creator",
+    ["octocat", 5, True, [], {}, {"login": 5}, {"login": None}, {"login": ""}, {"id": 1}],
+)
+def test_a_malformed_creator_is_refused(creator: Any) -> None:
+    sentinel = [_status("dev/gora/smoke", "success") | {"creator": creator}]
+
+    with pytest.raises(GitHubError, match="unexpected response"):
+        _adapter(lambda r: httpx2.Response(200, json=sentinel)).commit_statuses(
+            COMMIT, complete=True
+        )
+
+    # A status with no creator key at all is not what the host lists either.
+    missing = [{"context": "dev/gora/smoke", "state": "success"}]
+    with pytest.raises(GitHubError, match="unexpected response"):
+        _adapter(lambda r: httpx2.Response(200, json=missing)).commit_statuses(
+            COMMIT, complete=True
+        )
+
+
 def test_the_tree_of_a_commit_is_read_and_the_commit_must_be_the_one_asked() -> None:
     path = f"/repos/{REPO}/git/commits/{COMMIT}"
     routes = _Routes({("GET", path): {"sha": COMMIT, "tree": {"sha": TREE}}})
@@ -2132,6 +2228,7 @@ NEW_OPERATIONS = [
     "compare",
     "file_at",
     "commit_statuses",
+    "commit_statuses_complete",
 ]
 
 
@@ -2151,7 +2248,7 @@ def test_a_404_is_the_hosts_error_for_every_new_operation_and_never_an_answer(
 
 
 READS = ["auto_merge", "closed_pull_request", "branch_rules", "commit_tree", "compare"]
-READS += ["file_at", "commit_statuses"]
+READS += ["file_at", "commit_statuses", "commit_statuses_complete"]
 
 
 @pytest.mark.parametrize("operation", NEW_OPERATIONS)

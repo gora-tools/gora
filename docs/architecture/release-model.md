@@ -38,7 +38,7 @@ use (release repository, release files, release state, Release BOM, release reco
 | Promotion | A pull request, opened by GORA, that moves a digest into a stage. Never a build. |
 | Gate | What a promotion PR needs before the code host's auto-merge merges it: `auto`, the other required checks; `approval`, those and the reviews of the groups the policy names. Nobody merges by hand. |
 | Verification | A check of a stage after its deployment (`deploy`, `smoke`, `e2e`), reported by the CD or a test system as the commit status `<stage>/<artifact>/<name>` from the reporter the policy names. |
-| Verified | A version is verified in a stage when, in the stage's latest holding of it, the newest result of every verification of that stage, for that artifact, is green from its reporter: for each verification, the newest result among its commit status, while the host keeps it, and GORA's signed attestations of each result on the digest, which record it. It stays verified after the stage moves on. |
+| Verified | A version is verified in a stage when, in the stage's latest holding of it, the result of every verification of that stage, for that artifact, is green from its reporter: a verification's result is red when one of its results is red, else green when one is green, else neither (ADR-024 section 3). Its results are its commit statuses on the setting commit, while the host keeps them, and GORA's signed attestations of each result on the digest, which record it. It stays verified after the stage moves on. |
 | Offered | A version is offered to a stage when it is not rejected, newer than the version the stage holds, not passed over there before, and verified in the stage before (for the first stage, registered). |
 | Eligible | An offered version whose evidence passes: it may enter the stage. |
 | Reject | A recorded decision of a person whom policy allows, that a version is bad (both names of its digest, rc and final): it never moves forward and is never a rollback target. |
@@ -179,9 +179,11 @@ flowchart LR
   identity can set GORA's status.
 - **Verifications.** The policy lists at least one per stage for every artifact. The CD and the test
   systems run them and report each as the commit status `<stage>/<artifact>/<name>` on the manifest
-  commit that set the artifact's entry in the stage, or on a later commit where that entry is
-  unchanged; GORA counts a status only from the reporter the policy names. Argo CD reports `deploy`
-  through its notifications controller, like any reporter. The code host deletes commit statuses
+  commit that last changed the artifact's entry in the stage; GORA counts a status only on that
+  commit and only from the reporter the policy names. A reporter posts red only for a check that
+  ran to its end, and at most one final status for each holding and verification (ADR-024
+  section 3). Argo CD reports `deploy` through its notifications controller, like any reporter
+  (a status on another revision is not counted: section 13). The code host deletes commit statuses
   by age, so GORA attests each result it counts on the digest as a signed verification summary,
   and reads those once the statuses are gone (ADR-027 section 2).
 - **Only forward.** A stage never takes a version older than the one it holds. Moving a stage
@@ -724,7 +726,14 @@ built yet, and how the gap is held until it is:
   that holds its `GORA_VERSION` to the trailer of that version's rc tag; a review does not start
   it yet. GORA's status is required by no ruleset, so the laws L14, L15, L16 and L24 are as
   their rows say. `gora reconcile [--head COMMIT] [--status-context CONTEXT] [--dry-run]`
-  runs once over every declared artifact. It opens GORA's promotion PR into the first stage with
+  runs once over every declared artifact. Since
+  one version at a time is built for the first stage,
+  it opens a promotion only when the version the stage holds has finished its
+  verifications, read from the statuses of the setting commit (the entry on the reporter below):
+  a pair whose holding has not finished and has no promotion PR open is `verifying`, with the
+  result of each verification in its reason, and nothing is read of any candidate's tag or
+  evidence and nothing is written; an open promotion PR is kept as below, and a stage that holds
+  nothing is finished. It opens GORA's promotion PR into the first stage with
   the newest eligible candidate newer than what the stage holds (`auto`), a candidate that is
   not eligible skipped while it is not (an older eligible one is taken, and the pair is blocked
   when none is), and a check that cannot complete trying no older one, or with the oldest
@@ -876,9 +885,37 @@ built yet, and how the gap is held until it is:
   the job is red after the last. Its token is the App's, `statuses: write` and
   `metadata: read`, made once, by the client ID. Tests of the file hold all of it, and run its
   steps on real git repositories against stand-ins for `docker` and `gh`
-  (`tests/unit/test_verify_workflow.py`). Decided, not built: reading "verified" and "finished"
-  from these statuses; `gora reconcile` does not read them yet (step 5a-2), so the stage loop
-  offers nothing to the stage after `dev`.
+  (`tests/unit/test_verify_workflow.py`). The statuses it reads for the holding are selected
+  inside jq by the exact context and the exact creator, and printed one state to a line. `gora
+  reconcile` reads "finished" for the first stage from the statuses on the setting commit, the
+  same commit `verify.yml` posts on and by the same counted statuses: the exact context, the
+  exact creator, and the union of a verification's statuses, red over green over neither
+  (ADR-024 section 3). Decided, not built: reading "verified" for a later stage, so the stage
+  loop offers nothing to the stage after `dev`. Named gaps of what is built: statuses are the
+  only source read, so a holding older than the host's retention of statuses goes back to
+  `verifying` (results in GORA's attestations are not built); past 100 statuses on one commit
+  the loop fails the run, where `verify.yml` (`--paginate`) still reads them; a migration that
+  rewrites a state file with an unchanged `spec` (not built; L16, ADR-024's amendment) would be
+  a new setting commit with no `Gora-promotion` trailer, which `verify.yml` does not check, so
+  that holding would stay `verifying` (to settle when migrations are built); and a CD reporter
+  that posts on the revision it synced (Argo CD's notifications) is counted only when that
+  revision is the setting commit, so a holding whose CD synced a later commit stays `verifying`
+  until a CD adapter posts the status on the setting commit, mapping the synced revision to it
+  after checking that the entry there equals the entry on the setting commit (ADR-023 section 8
+  as amended, ADR-024 section 7); it is built when the first project with Argo CD is connected.
+  The keyed result of the next entry does not close this: a result is attested only from a
+  counted status (ADR-027 section 2), and a status off the setting commit is not counted.
+- The target mechanism of a verification's result is decided in direction (consul review of
+  2026-12-02) and not built; its ADR is due with the VSA of each verification's result, after the
+  Milestone 3 exit and before the first project after GORA itself is connected. Step 4 is built
+  on statuses on the setting commit, with the union. The target: each verification's result is a
+  signed VSA whose subject is the digest and whose predicate holds the stage, the setting
+  commit, the verification, the result and the policy digest, stored beside the artifact's
+  attestations in the registry and read by that key, not searched; its signature is checked
+  against the reporter's identity the policy at the setting commit names; and the digests of
+  the evidence that allowed a promotion are written by the promotion into the next entry. Until
+  then the commit status and its `creator.login` are a temporary transport, and who holds a
+  reporter's key is not decided.
 - The signer and the signing adapter are decided, not built (ADR-023 section 11, ADR-006, ADR-017):
   GORA's signing keys are held by a signer that never releases them, a cloud KMS or a Vault or
   OpenBao Transit engine, AWS KMS first, and reached only through the signing adapter, which

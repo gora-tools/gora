@@ -30,7 +30,7 @@ from tests.integration.test_changes import PROJECT
 from tests.integration.test_git_adapter import GIT
 from tests.reconcile_fakes import GORA_APP, FakePromotions, rules
 from tests.registration_fakes import AttesterVerifier, StubEvidence
-from tests.unit.test_reconcile import BRANCH, DIGEST1, World, build
+from tests.unit.test_reconcile import BRANCH, DIGEST1, DIGEST2, World, build
 from tests.unit.test_summary import ATTESTER, IDENTITY_POLICY, NOW
 
 SENTINEL = "ghs_-fake-sentinel-reconcile-1"
@@ -193,6 +193,53 @@ def test_a_pair_that_is_blocked_or_in_sync_is_an_answer_and_exits_zero(
     assert run.code == 0
     assert run.lines[1] == f"dev/api: blocked: {loop.MERGE_QUEUE}"
     assert queued.promotions.writes == []
+
+
+def test_a_verifying_pair_through_the_cli(gora: Gora, world: World) -> None:
+    """A holding that has not finished its verifications is an answer: the outcome ``verifying``
+    with its reason, in the text and in the JSON, exit 0, nothing written, and the one event of
+    the holding read in the journal."""
+    world.merge(finished=False)
+    world.add_candidate("0.2.0-rc", 5, DIGEST2)
+    reason = (
+        "the version dev holds, 0.1.0-rc, has not finished its verifications: "
+        "deploy none, integration none"
+    )
+
+    run = gora()
+
+    assert (run.code, run.err) == (0, "")
+    assert run.lines == [
+        f"head: {world.history.timeline.chain[-1]}",
+        f"dev/api: verifying: {reason}",
+        f"qa/api: not-built: {loop.NOT_BUILT}",
+        f"staging/api: not-built: {loop.NOT_BUILT}",
+        f"prod/api: not-built: {loop.NOT_BUILT}",
+    ]
+    assert world.promotions.writes == [] and world.poster.posted == []
+    assert actions() == ["holding"]
+
+    again = gora("--output", "json")
+
+    body = json.loads(again.out)
+    assert (again.code, again.err) == (0, "")
+    assert body["pairs"][0] == {
+        "stage": "dev",
+        "artifact": "api",
+        "outcome": "verifying",
+        "version": None,
+        "digest": None,
+        "pull_request": None,
+        "reason": reason,
+        "commit": None,
+        "signature": None,
+    }
+    assert actions() == ["holding", "holding"]
+    # The same through a dry run: the answer, the exit code, and no journal attached.
+    dry = gora("--dry-run")
+    assert (dry.code, dry.err) == (0, "")
+    assert dry.lines[1] == f"dev/api: verifying: {reason}"
+    assert actions() == ["holding", "holding"]
 
 
 # --- 2. a dry run, and GORA's own status -------------------------------------------

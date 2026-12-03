@@ -97,6 +97,12 @@ NO_DESCRIPTION = "a status description is one line of printable ASCII, at most 1
 NOT_A_MERGE_METHOD = "the auto-merge request's merge method is not a string"
 MERGE_METHOD = "SQUASH"
 PAGED_ANSWER = "the answer has a Link header, and the endpoint returns every match in one response"
+PAGED_STATUSES = (
+    "the answer has a Link header, and a holding is read from every status of its commit, which "
+    "one page of the most the host gives does not hold"
+)
+STATUS_PAGE = "100"
+NO_CREATOR = "a status's creator is an object with a login, or none"
 # The words a verification's reason is one of (GitHub's), kept as they are; anything else is shown
 # as "unknown", since the host's text is not trusted to hold no token.
 _VERIFICATION_REASON = re.compile(r"[a-z_]{1,64}")
@@ -200,10 +206,13 @@ class Comparison(BaseModel):
 
 
 class Status(BaseModel):
-    """A commit status as the host lists it: its context and its state."""
+    """A commit status as the host lists it: its context and its state, and, when the read asks
+    for it (``commit_statuses(..., complete=True)``), the login that created it, or None when the
+    host sends no creator or the read did not ask."""
 
     context: str
     state: str
+    creator: str | None = None
 
 
 class GitHubAdapter:
@@ -284,12 +293,26 @@ class GitHubAdapter:
         data = self._core.json_object("GET", url, params={"ref": ref})
         return read_field(f"GET {url}", lambda: _file(data, path))
 
-    def commit_statuses(self, commit: str) -> tuple[Status, ...]:
-        """The statuses of ``commit``, newest first, as the host lists them."""
+    def commit_statuses(self, commit: str, *, complete: bool = False) -> tuple[Status, ...]:
+        """The statuses of ``commit``, newest first, as the host lists them.
+
+        By default the first page the host gives, with the context and the state of each: the
+        newest of a context is first, which is all the read of a closed pull request's head needs,
+        and a head that collects GORA's status on every run may pass any page. With ``complete``,
+        the read of a holding (the stage loop's): one page of 100, each with its creator, which
+        must be an object with a login or none; an answer with a ``Link`` header is refused, so a
+        status is never left unread, and the check cannot complete (an error, never a guess).
+        """
         _check_commit(commit)
         path = f"/repos/{self._repo}/commits/{commit}/statuses"
-        answer = self._core.send("GET", path)
-        return read_field(f"GET {path}", lambda: _statuses(answer.json()))
+        operation = f"GET {path}"
+        if not complete:
+            answer = self._core.send("GET", path)
+            return read_field(operation, lambda: _statuses(answer.json(), creator=False))
+        answer = self._core.send("GET", path, params={"per_page": STATUS_PAGE})
+        if "link" in answer.headers:
+            raise GitHubError(f"{operation} failed: unexpected response ({PAGED_STATUSES})")
+        return read_field(operation, lambda: _statuses(answer.json(), creator=True))
 
     def auto_merge(self, pull_request: PullRequest) -> AutoMerge | None:
         """The auto-merge request of ``pull_request`` as the host holds it, or None when it has
@@ -859,11 +882,26 @@ def _file(data: dict[str, Any], path: str) -> str:
     return base64.b64decode(encoded, validate=True).decode("utf-8")
 
 
-def _statuses(items: Any) -> tuple[Status, ...]:
+def _statuses(items: Any, *, creator: bool) -> tuple[Status, ...]:
     return tuple(
-        Status(context=_text(_object(item)["context"]), state=_text(_object(item)["state"]))
+        Status(
+            context=_text(_object(item)["context"]),
+            state=_text(_object(item)["state"]),
+            creator=_creator(_object(item)["creator"]) if creator else None,
+        )
         for item in _list(items)
     )
+
+
+def _creator(value: Any) -> str | None:
+    """The login of a status's creator, or None for ``creator: null``; anything else is refused,
+    and the value is never echoed."""
+    if value is None:
+        return None
+    login = _object(value)["login"]
+    if not isinstance(login, str) or not login:
+        raise UnexpectedError(NO_CREATOR)
+    return login
 
 
 def _auto_merge(node: Any, asked: str) -> AutoMerge | None:

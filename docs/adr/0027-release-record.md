@@ -17,6 +17,7 @@
 **Amended:** 2026-11-30 — the reading of the evidence check's summary is built (`gora summary`)
 **Amended:** 2026-12-01 — the attester `attest.yml` is built; its summaries sit behind the fallback tag
 **Amended:** 2026-12-02 — the first state file is the newest eligible candidate's
+**Amended:** 2026-12-03 — section 2: a verification's result is the union of its counted results, red over green over neither, not the newest
 
 ---
 
@@ -152,27 +153,24 @@ is itself a check with a pass or a fail.
   `error` as `FAILED`, with `verifiedLevels` `["FAILED"]`, as the specification asks. Otherwise
   `verifiedLevels` carries the build level the evidence check verified. A `pending` status is not
   a result and is not attested.
-- **When.** On every run of the loop, for every counted status in a final state that is newer
-  than the newest attested result of its verification in that holding. The loop runs on every
-  status event and as a periodic reconciliation (ADR-023 section 8), so a result is attested
-  within minutes of being reported.
+- **When.** On every run of the loop, for every counted status in a final state that no
+  attestation of the holding records yet. The loop runs on every status event and as a periodic
+  reconciliation (ADR-023 section 8), so a result is attested within minutes of being reported.
 - **Who writes it.** Only a run of the stage loop that holds GORA's write identity (L22) attests;
   a read, a dry run or a person's command computes from what exists and writes nothing. It signs
   as an attester the policy names (section 7).
 - **How GORA reads it.** An attestation counts for a holding only when it is signed by an
   attester the policy names, its subject is the entry's digest, its extension names the entry's
   stage, artifact and setting commit, and its policy digest is that of the setting commit. For
-  each verification of the holding, the result is the one with the newest creation time among
-  its counted status on the host and its counted attestations. A `pending` status newer than
-  every attested result stands while the host keeps it: a check run again is verifying until it
-  reports. A holding is finished and verified as ADR-024 section 3 says, from those results.
-  While the statuses exist, this is what they say; once the host has deleted them, it is what
-  they said.
+  each verification of the holding, the result is the union of its counted statuses on the
+  host and its counted attestations: red over green over neither (ADR-024 section 3), so no
+  creation time and no order is read. A `pending` status adds nothing: a check is run again by
+  a fix and a new candidate, not by a new status on the old holding. A holding is finished and
+  verified as ADR-024 section 3 says, from those results. While the statuses exist, this is what
+  they say; once the host has deleted them, it is what they said.
 - **What could still be lost.** A status the host deletes before any run of GORA has seen it,
   which takes GORA not running at all for the whole retention period (90 days by default; a
-  project may set it lower). A pending check run again that expires unreported leaves the result
-  attested before it: the holding's state then changes with no event, at the next run, and
-  `gora status` shows the change.
+  project may set it lower).
 - **Portable.** Where the registry serves OCI referrers (ADR-018, Consequences, names it an open
   question for GHCR), a CD system or an admission controller can require a `PASSED` summary for
   each verification of `staging` before a digest runs in `prod`, as it can require its
@@ -477,7 +475,7 @@ Per ADR-016 rule 6. All are planned, but for what a row says is built.
 | Every counted result in a final state has an attestation; a newer one adds one | the stage loop | `runtime-check`, `test` |
 | Only a run with GORA's write identity attests; a read or a dry run writes nothing | the stage loop | `test` |
 | An attestation counts only when signed by a named attester and bound to the holding's digest, stage, artifact, setting commit and policy digest | attestation verification; built for the summary of the evidence check, which counts only when signed by the policy's attester and naming the digest, the policy digest and the level the check computes (`attestations.summary_problems`, `gora summary`) | `runtime-check`, `test` |
-| For each verification, the result with the newest creation time decides | the eligibility computation | `test` |
+| For each verification, the union of its counted results decides: red over green over neither | the eligibility computation | `test` |
 | A signer is a Sigstore identity with its instance, or a public key; a key signature needs no log | signature verification | `runtime-check`, `test` |
 | A record's times are within the bounds of section 7 | attestation verification; built in part for the summary of the evidence check: its `timeVerified` not more than five minutes after the reading (`attestations.summary_problems`) | `runtime-check`, `test` |
 | An attester's key is reachable only by the attesting job | the reference workflow; review | `review-only` |
@@ -575,9 +573,9 @@ Amendments, each recorded in the amended ADR:
   section 8 ("when the loop runs": Git, the code host and the registry; an expired required
   check runs again), section 11 (what the model needs of a host, a plan and a registry),
   Consequences (where a pipeline run's journal is kept).
-- **ADR-024:** section 2 (the final tag's message), section 3 (verified, from the result with
-  the newest creation time among a status and its attested records), section 7 (verified is no
-  longer computed from statuses alone).
+- **ADR-024:** section 2 (the final tag's message), section 3 (verified, from the union of the
+  counted results of a status and its attested records), section 7 (verified is no longer
+  computed from statuses alone).
 - **ADR-026:** sections 3 and 4 (the policy names its `attesters`; a builder or an attester is a
   Sigstore identity or a public key, with their grammars), section 13 (GORA's required status
   refuses the removal of an attester a holding depends on, and lists those holdings).

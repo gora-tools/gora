@@ -29,6 +29,13 @@ TREE_SHA = "b3" * 20
 BASE_SHA = "ba" * 20
 HEAD_SHA = "e5" * 20
 NODE_ID = "PR_kwDOA1b2c3"
+# What GitHub lists for the statuses of a stage's setting commit (the holding read): the
+# verification ``smoke`` from its reporter ``app/gora-verify``, newest first, and a status of GORA's
+# own with no creator the loop counts.
+STATUSES = [
+    {"context": "dev/api/smoke", "state": "success", "creator": {"login": "gora-verify[bot]"}},
+    {"context": "gora", "state": "success", "creator": None},
+]
 
 
 def _pull_request(state: str) -> dict[str, Any]:
@@ -198,6 +205,10 @@ class Remote:
             )
         if method == "GET" and "/git/matching-refs/heads/" in path:
             return httpx2.Response(200, json=[])
+        if method == "GET" and path.endswith("/statuses"):
+            # The statuses of a setting commit: its verification's, from its reporter, and a
+            # status GORA's App posted.
+            return httpx2.Response(200, json=STATUSES)
         if method == "POST" and path.endswith("/git/refs"):
             # What a created ref answers: the ref and the object it was sent.
             return httpx2.Response(

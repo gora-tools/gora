@@ -15,6 +15,7 @@
 **Amended:** 2026-11-15 — the project is `-p` or `GORA_PROJECT`, never a clone's (ADR-026, ADR-017)
 **Amended:** 2026-11-30 — the command summary reads a digest's verification summary (ADR-027)
 **Amended:** 2026-12-01 — `gora reconcile` runs the stage loop for the first stage; GORA's status is the context `gora`
+**Amended:** 2026-12-03 — the first stage opens once its holding has finished (`verifying`); a status counts on the setting commit only (ADR-024)
 
 ---
 
@@ -68,7 +69,7 @@ Commands that write are named by their verb; commands that read are named by wha
 | `gora digest STAGE [ARTIFACT]` | The digest a stage holds, for a pipeline that deploys on merge (ADR-019 section 6) | nothing |
 | `gora register ARTIFACT --digest DIGEST` | The project's CI hands over a build: GORA verifies its evidence (ADR-018), computes the version and creates the rc tag (ADR-022 section 6); its verification summary is computed by `gora summary` and signed by `attest.yml` (ADR-027 section 7) | tags; the first stage's pull request |
 | `gora summary ARTIFACT --digest DIGEST` | The verification summary of a digest's evidence check, computed again (ADR-018 section 4, ADR-027 section 2): the predicate for the policy's attester to sign, or `present` when it signed one that records this result | nothing |
-| `gora reconcile [--head COMMIT] [--status-context CONTEXT]` | One run of the stage loop (section 8): for each artifact opens the promotion pull request into the first stage of the policy, keeps an open one on the head of `main`, posts GORA's status `gora` and enables the host's auto-merge, and, with `--head`, checks that the commit of `main` the pipeline pushed is a promotion GORA's trailers agree with. It acts in the first stage only; a later stage is `not-built`. The pipeline starts it on events and as the periodic reconciliation, never a person's request, and it lifts no hold: `gora promote` is a person's request, and a loop that called it on every run would break L24. A run for a status event acts only for a verification of a stage the policy names, never for `gora` | pull request, status, auto-merge |
+| `gora reconcile [--head COMMIT] [--status-context CONTEXT]` | One run of the stage loop (section 8): for each artifact opens the promotion pull request into the first stage of the policy only once the version the stage holds has finished its verifications, read from the commit statuses on the setting commit (a pair whose holding has not is `verifying`, and nothing is opened), keeps an open one on the head of `main`, posts GORA's status `gora` and enables the host's auto-merge, and, with `--head`, checks that the commit of `main` the pipeline pushed is a promotion GORA's trailers agree with. It acts in the first stage only; a later stage is `not-built`. The pipeline starts it on events and as the periodic reconciliation, never a person's request, and it lifts no hold: `gora promote` is a person's request, and a loop that called it on every run would break L24. A run for a status event acts only for a verification of a stage the policy names, never for `gora` | pull request, status, auto-merge |
 | `gora promote STAGE [ARTIFACT]` | Opens the promotion pull request into STAGE, or finds the open one; across the sign-off gate this is the sign-off pull request | pull request |
 | `gora reject ARTIFACT VERSION --reason TEXT` | Records a person's rejection (ADR-022 section 8; section 10) | pull request |
 | `gora rollback STAGE ARTIFACT --to VERSION --reason TEXT` | Rollback kind A (ADR-022 section 10): the artifact returns to VERSION, and the version it leaves is rejected (section 10) | pull request |
@@ -364,12 +365,11 @@ artifact from there, the same for every stage:
 4. **Verification.** The policy lists the stage's verifications, for example
    `verify: [deploy, smoke, e2e]`. GORA runs none of them. The CD system and the test systems
    report each result as a commit status named `<stage>/<artifact>/<verification>` (for example
-   `qa/api/e2e`) on the manifest commit that set the artifact's entry in the stage. GORA also
-   counts a status on any later commit of `main` on which that entry is unchanged, because a CD
-   system reports on the revision it synced; among those, the newest status of a name decides.
-   The policy names the identity that reports each verification, and GORA counts a status only
-   from that identity. For Argo CD, GORA can read the application's health through a read-only
-   adapter instead of a reported `deploy` (ADR-019 section 6).
+   `qa/api/e2e`) on the setting commit: the manifest commit that last changed the artifact's
+   state file in the stage, which is the change the CD system deploys. GORA counts a status
+   only on that commit, and only from the identity the policy names for the verification. A
+   reporter posts on the setting commit, so a CD system that synced a later revision reports on
+   the setting commit. One red status of a name makes its result red (ADR-024 section 3).
 5. **Next promotion.** When every verification of the stage is green, GORA opens the promotion
    pull request into the next stage, and the loop repeats. When one is red, the stage holds a
    failed digest: GORA opens nothing further for it. The way on is a fix forward, a new
