@@ -80,7 +80,7 @@ from tests.unit.test_candidate import (
 ATTEST_PATH = WORKFLOWS / "attest.yml"
 IDENTITY = "https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main"
 # The pipeline's one image, by digest and by no tag, is tests/unit/test_candidate.py's
-# PIPELINE_IMAGE: the image of v0.6.1-rc, which candidate.yml and this workflow both name.
+# PIPELINE_IMAGE: the image of v0.7.0-rc, which candidate.yml and this workflow both name.
 SUBJECT = "ghcr.io/gora-tools/gora"
 CHECKOUT = "actions/checkout@"
 PROJECT = "github.com/gora-tools/gora"
@@ -610,7 +610,7 @@ def clone_problems(p: Parsed) -> list[str]:
 
 
 def image_problems(p: Parsed) -> list[str]:
-    """The one image is the literal of the workflow's env, the image of v0.6.1-rc by digest and
+    """The one image is the literal of the workflow's env, the image of v0.7.0-rc by digest and
     by no tag, the same as candidate.yml's; nothing else sets it, no other reference to GHCR but
     its repository (the subject),
     and `docker` runs in the two steps that run `gora summary` and nowhere else."""

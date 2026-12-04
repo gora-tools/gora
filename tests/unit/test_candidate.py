@@ -58,13 +58,13 @@ WORKFLOW = ROOT / ".github" / "workflows" / "candidate.yml"
 ATTEST_WORKFLOW = ROOT / ".github" / "workflows" / "attest.yml"
 STAGE_LOOP_WORKFLOW = ROOT / ".github" / "workflows" / "stage-loop.yml"
 
-# The pipeline's one image, by digest and by no tag: the image of v0.6.1-rc, registered on e85d224
-# (the merge of #221) by run 46812282117. candidate.yml, attest.yml and stage-loop.yml each name
-# exactly it, and stage-loop.yml names its version, which a state file records as the GORA that
-# wrote it (the image does not carry it, L9).
-IMAGE_DIGEST = "sha256:d9f475667a68015ba1ab72623931fba58b6c5a207e45fcc08229f1c942a021e8"
+# The pipeline's one image, by digest and by no tag: the image of v0.7.0-rc, registered on 28958a2
+# (the merge of #227) by Candidate run 47184784783. candidate.yml, attest.yml and stage-loop.yml
+# each name exactly it, and stage-loop.yml names its version, which a state file records as the
+# GORA that wrote it (the image does not carry it, L9).
+IMAGE_DIGEST = "sha256:2f710aea68f63a5c6fc54a7dfa69b48737629d0169975aa3e14e3e7e0d59f66f"
 PIPELINE_IMAGE = f"ghcr.io/gora-tools/gora@{IMAGE_DIGEST}"
-PIPELINE_VERSION = "0.6.1-rc"
+PIPELINE_VERSION = "0.7.0-rc"
 # The jobs that hold the App's key, and the one command each runs from the image.
 KEY_JOBS = ("changes", "register")
 ASK_COMMAND = '"$IMAGE" changes'
@@ -1101,7 +1101,7 @@ ASK_SCRIPT = (
 )
 JOB_ENV = f"    env:\n      {SETTING}: {TOKEN_SOURCE}\n    outputs:\n"
 OTHER_DIGEST = PIPELINE_IMAGE[:-1] + "1"
-TAGGED = "ghcr.io/gora-tools/gora:0.6.1-rc"
+TAGGED = "ghcr.io/gora-tools/gora:0.7.0-rc"
 CLIENT_LINE = f"          client-id: {CLIENT_ID}\n"
 APP_ID_LINE = "          app-id: ${{ vars.GORA_APP_ID }}\n"
 

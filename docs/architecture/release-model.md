@@ -660,7 +660,7 @@ built yet, and how the gap is held until it is:
   `.github/workflows/attest.yml`, whose identity `attest.yml@refs/heads/main` is the attester
   `gora-attest` of `release-policy.yaml`, called by the job `attest` of `candidate.yml` after
   `register`, with the digest `build` made. Its one job, in the environment `gora-attest`, which
-  holds no secret, runs `gora summary` from the image of `v0.6.1-rc` by digest, the pipeline's
+  holds no secret, runs `gora summary` from the image of `v0.7.0-rc` by digest, the pipeline's
   one image (ADR-024 section 9), signs the predicate it prints with `actions/attest` (keyless, the public Sigstore
   instance, its own identity), pushes it to the digest, behind the referrers fallback tag as
   cosign's bundles are, and asks `gora summary` again, which must answer `present`. Its
@@ -794,7 +794,7 @@ built yet, and how the gap is held until it is:
   `changes` of `.github/workflows/candidate.yml` runs on every push to `main`, in the environment
   `gora`, makes the App's installation token narrowed to read (ADR-022 section 14), by the App's
   client ID, and asks `gora changes --output json` from the pipeline's one image, the image of
-  `v0.6.1-rc` by digest, with the checkout mounted read-only as data and nothing of the checkout
+  `v0.7.0-rc` by digest, with the checkout mounted read-only as data and nothing of the checkout
   run (ADR-024 section 9; the job `register` runs its command the same way),
   with the pushed commit as the head (`--head`): the history and the declarations are those of
   the pushed commit, a merge after the checkout changes nothing, and the tags are read live. The
