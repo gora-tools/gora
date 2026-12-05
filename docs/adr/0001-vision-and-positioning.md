@@ -2,7 +2,6 @@
 
 **Status:** Accepted
 **Date:** 2026-04-11
-**Amended:** 2026-10-08 — the promotion graph is an ordered list (ADR-022); Kargo is not a backend
 
 ---
 
@@ -12,7 +11,7 @@ Modern delivery pipelines have build systems (CI) and deployment systems (CD), b
 
 Release state is fragmented across pipelines, scripts, wiki pages, and human communication. Teams lack clarity on what artifact is being tested, what is eligible for promotion, how promotion is controlled, and how rollback is performed safely.
 
-Existing tools address pieces of this problem. Kargo handles Kubernetes-native promotion. ArgoCD reconciles Git to cluster state. Tekton runs pipelines. But no tool owns the full release lifecycle as a deterministic, platform-agnostic mechanism.
+Existing tools address pieces of this problem. ArgoCD reconciles Git to cluster state. Tekton runs pipelines. But no tool owns the full release lifecycle as a deterministic, platform-agnostic mechanism.
 
 ## Decision
 
@@ -33,12 +32,8 @@ CI produces immutable artifacts
 ### What GORA is
 
 - A release contract and promotion engine
-- A mechanism that supports feature-based delivery patterns
-- The "brain" that knows what to promote, when, by what policy, with what guarantees
-- Platform-agnostic: works with Jenkins, Tekton, ArgoCD, Kargo, Argo Rollouts, and others
-
-  *Amended 2026-10-08 (ADR-012):* not with Kargo, which is a promotion engine itself (see the
-  note in Consequences).
+- It supports feature delivery on trunk; feature flags and the rollback of a feature belong to the application
+- Platform-agnostic: CI and CD are reached through adapters (Jenkins, Tekton, Argo CD, Argo Rollouts and others)
 
 ### What GORA is not
 
@@ -49,37 +44,14 @@ CI produces immutable artifacts
 
 ### Self-releasing requirement
 
-GORA must manage its own release pipeline. If GORA cannot release itself, the model is incomplete. This is an architectural requirement, not an aspiration.
+GORA must release itself with the same mechanisms it gives projects, through its own release repository `gora-release`; if it cannot, the model is incomplete.
 
 ### Target scale
 
-From single-repo projects with one environment to multi-cluster enterprise SaaS platforms with complex promotion graphs.
-
-*Amended 2026-10-08 (ADR-022 section 7):* a project's promotion graph is an ordered list of
-stages ending in `prod`; scale comes from many artifacts and projects, not from a branched
-graph.
+Scale comes from artifacts and projects. There are exactly three stages: `dev`, `staging`, `prod`.
 
 ## Consequences
 
 - All architectural decisions must preserve release-engine-first positioning
-- Platform scope expansion is additive only, built on top of the release control core
-- External tools (Kargo, ArgoCD, Tekton, Kyverno) are "friends" — possible adapters/backends, not competitors
-
-  *Amended 2026-10-08 (ADR-012, ADR-019 section 6):* CI builds, CD applies the manifest, and
-  GORA reads them through read-only adapters. Kargo is a promotion engine itself; next to GORA
-  it would be a second writer of promotion state (L16), so it is not an adapter or a backend.
-- GORA does not own application-level concerns like feature flags; it operates at the infrastructure/artifact level
-- The release contract data model must be extensible from day one to support both simple and complex topologies
-
-## Amendments
-
-### 2026-10-08 — the promotion graph is an ordered list
-
-"Target scale" is amended in place: a project's stages are an ordered list ending in `prod`
-(ADR-022 section 7); a branched promotion graph is outside the model (release-model section 12).
-
-### 2026-10-08 — Kargo is not a backend
-
-The Consequences line on external tools gains a note: CI and CD are read by GORA through
-read-only adapters, and Kargo, a promotion engine itself, would be a second writer of promotion
-state (L16).
+- GORA reads CI and CD through read-only adapters
+- The release contract data model extends with artifacts and projects
