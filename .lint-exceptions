@@ -1,0 +1,41 @@
+# Paths the checks of form (ls-lint and markdownlint) do not report: one repository path per
+# line, and # starts a comment. A directory covers what is under it. The list only shrinks:
+# adr-guard reports an entry the base did not have, and it holds every decision record, listed
+# here or not.
+.claude/rules/release-model.md
+AGENTS.md
+docs/adr/0001-vision-and-positioning.md
+docs/adr/0002-architectural-principles.md
+docs/adr/0003-release-contract-model.md
+docs/adr/0004-promotion-and-rollback-model.md
+docs/adr/0005-technology-stack.md
+docs/adr/0006-tool-adapter-contracts.md
+docs/adr/0008-repository-structure.md
+docs/adr/0009-mvp-scope-and-exit.md
+docs/adr/0010-agent-architecture.md
+docs/adr/0011-self-release-pipeline.md
+docs/adr/0012-positioning-vs-promotion-executors.md
+docs/adr/0013-promotion-pr-workflow.md
+docs/adr/0014-api-slack-intent-routing.md
+docs/adr/0015-slack-connector.md
+docs/adr/0016-a-gate-must-prove-it-can-fail.md
+docs/adr/0017-audit-journal-and-config-sources.md
+docs/adr/0018-trust-and-promotion-policy.md
+docs/adr/0019-operating-model.md
+docs/adr/0021-platforms-and-native-gates.md
+docs/adr/0022-lifecycle-on-trunk.md
+docs/adr/0023-command-model-and-stage-loop.md
+docs/adr/0024-versions-and-promotion.md
+docs/adr/0025-dependencies-and-migrations.md
+docs/adr/0026-release-repository.md
+docs/adr/0027-release-record.md
+docs/architecture/release-model.md
+docs/catalog
+docs/catalog/workflow-catalog.md
+docs/diagrams
+docs/diagrams/slack-flow.mermaid
+docs/reference/github-plans.md
+docs/reference/gora-vs-feature-based-delivery.md
+README.md
+TESTING.md
+tests/fixtures/github/README.md
