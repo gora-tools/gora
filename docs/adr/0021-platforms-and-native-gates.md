@@ -3,6 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-10-03
 
+Amended by ADR 0028: a commit whose every changed path is a document inherits its base's source and behaviour checks (sections 4 and 5).
+
 ---
 
 ## Context

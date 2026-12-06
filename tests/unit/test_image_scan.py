@@ -524,14 +524,13 @@ def test_the_target_calls_the_script_with_its_limit_named_by_the_macro() -> None
 
 def test_only_the_scan_runs_a_container_bounded_by_the_run_it_is_in() -> None:
     """--outer-bound has no limit inside the container: its one caller is image-scan.sh, which runs
-    under bounded.sh. Its predecessor, which bounded the container from the host, is gone."""
+    under bounded.sh. Its predecessor, which bounded the container from the host, is gone. It reads
+    the scripts, the workflows and the Makefile: no check reads a document (ADR-0028)."""
     callers: set[str] = set()
     for path in [
         *(ROOT / "scripts").rglob("*"),
         *(ROOT / ".github").rglob("*"),
         ROOT / "Makefile",
-        ROOT / "TESTING.md",
-        *(ROOT / "docs").rglob("*.md"),
     ]:
         if not path.is_file() or "__pycache__" in path.parts:
             continue
@@ -539,7 +538,7 @@ def test_only_the_scan_runs_a_container_bounded_by_the_run_it_is_in() -> None:
         assert "--host" + "-bound" not in content, path
         if "--outer-bound" in content:
             callers.add(path.relative_to(ROOT).as_posix())
-    docs = {name for name in callers if name.endswith(".md") or name == "Makefile"}
+    docs = {name for name in callers if name == "Makefile"}
     assert callers - docs == {"scripts/gate/image-scan.sh", "scripts/gate/run-container.sh"}
 
 

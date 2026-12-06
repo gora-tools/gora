@@ -6,9 +6,10 @@
 # linux-gate: make verify-linux and docker-platform-check. Its uv is the exact uv of the
 #   Dockerfile's uv stage (tests/unit/test_build_pins.py): a uv bump changes both together.
 # buildkit:   the builder of the release image, in CI and in the release workflow.
-# registry:   the registry CI assembles the image index in, on every pull request.
+# registry:   the registry CI assembles the image index in, on every pull request that changes
+#   code.
 # scanner:    GORA's scanner image (scanner.Dockerfile), which scans the release image of each
-#   platform in every pull request and in the release (make image-scan). Only a person moves
+#   platform in every pull request that changes code and in the release (make image-scan). Only a person moves
 #   it, by the digest .github/workflows/scanner.yml prints: Dependabot ignores it.
 # buildx:     the Docker CLI plugin that CI's builds run through, copied out of this image by
 #   scripts/gate/install-tool.sh (nothing is downloaded from a release page).
