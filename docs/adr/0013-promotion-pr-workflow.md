@@ -30,7 +30,7 @@ One open pull request per key, on a branch only GORA writes:
 - `gora/promote/<stage>/<artifact>` - a promotion, or a rollback of kind A;
 - `gora/rollback/<stage>` - a rollback of kind B;
 - `gora/reject/<artifact>/<version>` - a rejection;
-- `gora/retire/<name>` - the retirement of an artifact or a stage;
+- `gora/retire/<artifact>` - the retirement of an artifact;
 - `gora/migrate` - a migration of GORA's files to the policy's schema version.
 
 The same key with the same content finds the open pull request. New content comes only from a
@@ -42,7 +42,7 @@ of that artifact into that stage is open.
 
 GORA's commit and the pull request body end with one trailer line per fact:
 `Gora-promotion: <stage> <artifact> <version> <digest>`,
-`Gora-rejection: <artifact> <version> <digest>`, `Gora-retirement: <name>`,
+`Gora-rejection: <artifact> <version> <digest>`, `Gora-retirement: <artifact>`,
 `Gora-migration: <from> <to>`. The title is a Conventional Commit (ADR-024).
 
 ### Computed from the base
