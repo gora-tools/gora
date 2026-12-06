@@ -48,7 +48,7 @@ GORA must release itself with the same mechanisms it gives projects, through its
 
 ### Target scale
 
-Scale comes from artifacts and projects. There are exactly three stages: `dev`, `staging`, `prod`.
+Scale comes from artifacts and projects; the set of stages is fixed (ADR-004).
 
 ## Consequences
 
