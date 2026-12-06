@@ -2,7 +2,6 @@
 
 **Status:** Accepted
 **Date:** 2026-10-08
-**Amends:** ADR-003, ADR-004, ADR-013, ADR-019, ADR-022, ADR-023
 
 ---
 
@@ -42,8 +41,9 @@ The decision was taken with the maintainer on 2026-10-08.
 
 ### 1. No dependencies between artifacts
 
-- GORA has no dependencies between artifacts and no kinds of artifact. Policy declares
-  artifacts, their inputs, stages, gates and verifications; it has no `dependsOn`.
+- GORA has no dependencies between artifacts and no kinds of artifact. The policy and the
+  declarations name artifacts, their inputs, stages, gates and verifications (ADR-026); they have
+  no `dependsOn`.
 - A promotion pull request moves one artifact. There is no group promotion. Each artifact is
   promoted on its own, through the stage loop and the gates of ADR-024, in its own order.
 - Whether versions of different artifacts work together, and in what order they must reach a
@@ -61,7 +61,7 @@ The decision was taken with the maintainer on 2026-10-08.
 ### 3. A rollback returns to what was before
 
 - A rollback of kind A returns one artifact, a migration included, to a version the stage held
-  before (ADR-022 section 10). A rollback of kind B returns every artifact of the stage to its
+  before (ADR-004). A rollback of kind B returns every artifact of the stage to its
   version in the named platform state, migrations included; an artifact the state does not
   contain keeps its version.
 - What an older version of a migration does to the data when it runs again is the project's,
@@ -69,9 +69,7 @@ The decision was taken with the maintainer on 2026-10-08.
 
 ### 4. The law
 
-L21 is reworded through this ADR: "GORA has no dependencies between artifacts and no kinds of
-artifact: a migration is an artifact like any other. Whether versions work together, and in
-what order they reach a stage, is the project's."
+L21 states this decision; its text is in the law table of the map (release-model section 10).
 
 ## Why not otherwise
 
@@ -92,24 +90,7 @@ what order they reach a stage, is the project's."
 
 ## Consequences
 
-Amendments, each recorded in the amended ADR:
-
-- **ADR-003:** `dependsOn` is not kept for v0.2, and `artifact_type` gives GORA no rule.
-- **ADR-004:** a rollback of kind B returns every artifact of the state, migrations included.
-- **ADR-013:** there is no group promotion branch.
-- **ADR-019:** section 1 (a project's artifacts do not depend on each other).
-- **ADR-022:** section 9 (no group promotion), section 10 (kind B returns every artifact, and
-  GORA does not check a schema), section 11 (a migration is an artifact like any other) and
-  section 12 (no `dependsOn` group).
-- **ADR-023:** section 3 (a project's artifacts have no dependencies; a promotion carries one
-  artifact; a rollback may carry a migration), section 6 (no group branch) and section 10 (kind
-  B returns every artifact).
-
-In `docs/architecture/release-model.md`: the vocabulary, the platform states, rollback and
-migrations sections, the connect conditions and L21.
-
-Nothing is left to build for this ADR beyond what ADR-024 builds: GORA has no dependency to
-compute.
+- Nothing is left to build for this ADR: GORA has no dependency to compute.
 
 ## Sources
 
