@@ -49,9 +49,10 @@ its `COPY` lines). `candidate.yml` builds an image only for an artifact `gora ch
   `docs/` and under `.claude/`, a Markdown file at the root, `.lint-exceptions`, `.ls-lint.yml`
   and `.markdownlint-cli2.yaml`. Everything else is code: every `.md` below the root outside
   those two directories, and all of `.github/`.
-* **No check reads a path of the list.** A check that starts to read one removes that path from
-  the list in the same pull request. This is the decision's falsifier: a check that reads a
-  listed path makes a documents-only commit's inherited result false. The script and its list
+* **No source or behaviour check reads a path of the list**; `docs`, the documents' own check,
+  reads them. A source or behaviour check that starts to read one removes that path from the list
+  in the same pull request. This is the decision's falsifier: such a check reading a listed path
+  makes a documents-only commit's inherited result false. The script and its list
   are gate files (ADR-016 rule 7), so a change to either waits for the maintainer's review.
 * **The diff** is the change against its base, a rename listed on both sides: on a pull request,
   the merge commit the run checks out against its first parent, the base it merges into (the
