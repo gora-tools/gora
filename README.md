@@ -43,7 +43,7 @@ reconciler.
 
 Under active development. The model is decided; what is built and what is not yet is listed in
 [release-model section 13](docs/architecture/release-model.md#13-where-gora-is-today). The
-milestones are in [ADR-009](docs/adr/0009-mvp-scope-and-milestones.md). GORA's own release files
+MVP and its exit are in [ADR-009](docs/adr/0009-mvp-scope-and-exit.md). GORA's own release files
 are `release-policy.yaml`, `artifacts/gora/artifact.yaml` and `.github/CODEOWNERS` (ADR-026
 section 16); `dev` holds a version of GORA: the first state file was the first promotion
 into `dev`, of the newest eligible candidate; candidates registered before `attest.yml` carry no
@@ -163,7 +163,7 @@ Decision Records are in [`docs/adr/`](docs/adr/); how one changes is in
 | [0006](docs/adr/0006-tool-adapter-contracts.md) | Tool adapter contracts | Accepted, amended |
 | [0007](docs/adr/0007-workflow-execution-model.md) | Workflow execution model | Accepted, amended |
 | [0008](docs/adr/0008-repository-structure.md) | Repository structure | Accepted, amended |
-| [0009](docs/adr/0009-mvp-scope-and-milestones.md) | MVP scope and milestones | Accepted, amended |
+| [0009](docs/adr/0009-mvp-scope-and-exit.md) | MVP scope and exit | Accepted, amended |
 | [0010](docs/adr/0010-agent-architecture.md) | Agent architecture | Accepted, amended; implementation pending |
 | [0011](docs/adr/0011-self-release-pipeline.md) | Self-release pipeline: signed OCI image, SBOM, provenance | Accepted, amended |
 | [0012](docs/adr/0012-positioning-vs-promotion-executors.md) | Positioning vs promotion executors (Kargo / Argo) | Accepted, amended |
