@@ -2,14 +2,6 @@
 
 **Status:** Accepted
 **Date:** 2026-10-01
-**Amended:** 2026-10-04 — the journal in every process that writes (ADR-023)
-**Amended:** 2026-10-08 — its number in its title reads `ADR-017`, as the index does (correction)
-**Amended:** 2026-10-08 — a server with a read-only `HOME` needs `GORA_AUDIT_LOG` too (correction)
-**Amended:** 2026-10-09 — the journal is a stream where nobody runs a command (ADR-027)
-**Amended:** 2026-10-10 — the commands this ADR names are removed with v0.1 (ADR-026)
-**Amended:** 2026-10-20 — the stream keeps both torn-line rules (correction)
-**Amended:** 2026-10-22 — the notes of 2026-10-20 in place in Consequences (correction)
-**Amended:** 2026-11-15 — one exception: the signing adapter's workload identity (ADR-023, ADR-006)
 
 ---
 
@@ -19,9 +11,9 @@ Two defects, one session, one cause: a boundary of the process that nobody had d
 
 **The audit journal did not exist.** ADR-002 and ADR-004 require every mutating operation to
 be auditable, and `AuditLogger` calls `record()` on every one of them. But `record()` writes to
-the logger `gora.audit`, and nothing in `src/` attaches a handler to it (ADR-016, last row of
-its table). In the CLI, zero events reached anything. "Auditable" was being read as "`record()`
-is called". It means the event reached a sink, and that is what this ADR makes true.
+the logger `gora.audit`, and nothing in `src/` attaches a handler to it. In the CLI, zero events
+reached anything. "Auditable" was being read as "`record()` is called". It means the event
+reached a sink, and that is what this ADR makes true.
 
 **`Settings` read a file from the working directory.** `model_config` carried
 `env_file=".env"`, so what a command did depended on the directory it was started in. That is
@@ -43,21 +35,9 @@ README documents every `GORA_*` name, its meaning and its default, without value
 *Enforcement class:* `test` (a `.env` in the working directory is ignored, shown in a child
 process, because the conftest guard neutralises `env_file` in the pytest process).
 
-*Amended 2026-11-15 (the maintainer's decision, ADR-023 section 11; ADR-006 "Signing Adapter"):*
-one narrow exception, decided, not built. The signing adapter authenticates to its signer as the
-workload's identity, which is the platform's and not a GORA setting: a projected web-identity
-token (Kubernetes) or the run's OIDC token (the pipeline), the token file and the role named by
-GORA's own settings. It is the only credential the adapter takes: no static key, no shared
-configuration or profile, no instance metadata, and no other variable of the environment
-configures it. The cloud SDK reads those unless it is told not to. Measured on 2026-11-15 with
-botocore 1.44.3 and `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`,
-`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_KMS`,
-`HTTPS_PROXY`, `HTTP_PROXY` and `AWS_CA_BUNDLE` all set: a default session failed on
-`AWS_PROFILE` (`ProfileNotFound`) though the code passed no profile, and the STS client the
-web-identity provider creates for itself took the environment's proxy and CA bundle. The
-isolation that holds, and what it needs of every client the adapter builds, is in ADR-006. Every
-other setting stays `GORA_*` only, and the rule above is unchanged for them. *Enforcement class:*
-`review-only` until the signing adapter exists; the class it takes then is decided with the code.
+One exception, for the signing adapter: it authenticates as the workload's identity (a
+projected web-identity token or the run's OIDC token), with the token file and the role named by
+GORA's settings, and nothing else of the environment configures it (ADR-006).
 
 ### The journal has a path
 
@@ -67,8 +47,7 @@ GORA_AUDIT_LOG  >  $XDG_STATE_HOME/gora/audit.jsonl  >  $HOME/.local/state/gora/
 
 - `XDG_STATE_HOME` empty or relative is ignored, as the XDG Base Directory spec says.
 - `GORA_AUDIT_LOG` empty counts as unset. Relative is a usage error: exit 2, nothing written.
-
-  *Amended 2026-10-09 (ADR-027 section 3):* `-` is the stream, standard error, never a path.
+- `-` is the stream, standard error, never a path.
 - With no override, no usable `XDG_STATE_HOME` and a `HOME` that is not an absolute path, there
   is no default: exit 2, and the message says to set `GORA_AUDIT_LOG`. GORA does not ask the
   password database where `HOME` would be.
@@ -78,39 +57,11 @@ GORA_AUDIT_LOG  >  $XDG_STATE_HOME/gora/audit.jsonl  >  $HOME/.local/state/gora/
 
 ### The sink
 
-- **Attached in the CLI only, lazily, for mutating commands:** `cut-rc`, `promote`, `rollback`
-  and `promote --open-pr`. Not at import time, and not in the API process, which is read-only
-  (ADR-014). `gora version` and `gora status` do not create the directory. *Class:* `test`.
-
-  *Amended 2026-10-04 (ADR-023 sections 4 and 7):* the API writes too, so the journal is
-  attached in every process that writes, the server included, and records the code-host
-  account that asked and the identity that acted. Where a pipeline run's journal is kept beyond
-  the run is decided with the server; until then GORA's comment on its pull request is the
-  durable record of who asked.
-
-  *Amended 2026-10-09 (ADR-027 section 3):* decided. A process that runs without a person, the
-  release repository's pipeline and GORA's server, writes its journal to standard error, one
-  event per line in the format above, selected by `GORA_AUDIT_LOG=-`; the platform that runs it
-  keeps it as it keeps every service's logs. Standard output stays the command's result. For the
-  stream, "Files" does not apply; of the torn-line rules, rule 1 applies as to the file, and
-  rule 2 applies to the stream before every event: its tail is never known. `-` is file
-  descriptor 2, with no path, no regular-file check, no `fsync` and no last byte to check;
-  each event is one write under one lock in the process, and a reader keeps only the lines
-  that parse as events. The failure policy applies. Who asked and who approved stay on the
-  pull request.
-
-  *Amended 2026-10-20 (correction):* this note read "the torn-line rules do not apply". Rule 1
-  does, as to the file: failure-policy rule 2, which applies, rests on it. Rule 2 does, before
-  every event, since another writer may have left the stream's last line unterminated: each
-  event starts with a newline, in the same write, and a blank line is harmless.
-
-  *Amended 2026-10-10 (ADR-026 section 16):* the commands this ADR names are removed with
-  v0.1, and with them the tests that held its rules through them
-  (`tests/integration/test_cli_audit.py`). The sink keeps its unit tests
-  (`tests/unit/test_audit_sink.py`), and `tests/integration/test_audit_secrets.py` keeps the
-  guard that no secret reaches an event, run against the adapters directly. Every rule here
-  marked `test` binds every mutating command of ADR-023, and each holds it with its own tests
-  from `gora register` on.
+- **Attached in every process that writes:** a mutating command and the server, never at import
+  time. A process that runs without a person, the release repository's pipeline and the server,
+  writes its journal to standard error (`GORA_AUDIT_LOG=-`), one event per line, and the
+  platform keeps it; standard output stays the command's result. Who asked and who approved stay
+  on the pull request. *Class:* `test`.
 - **A dedicated handler on `gora.audit`, with `propagate=False`.** `Journal` is not a stock
   `logging.FileHandler`: it catches a failed write itself and keeps the event in
   `unrecorded`, and the CLI inspects that before it exits. The logger is set to INFO while the
@@ -139,22 +90,24 @@ GORA_AUDIT_LOG  >  $XDG_STATE_HOME/gora/audit.jsonl  >  $HOME/.local/state/gora/
      byte is not a newline (a previous command died mid-line), the first event written
      starts with a newline. Existing bytes are never truncated or rewritten. A file that
      cannot be read to check counts as torn: a blank line is harmless, a merged event is not.
+     On the stream every event starts with a newline, in the same write, since its tail is
+     never known.
   *Class:* `test`.
 
 ### Failure policy
 
 1. **Before any mutation, the journal is opened, and the same descriptor is held for the whole
    command.** It is never closed and reopened. If it cannot be opened: exit 1, a message on
-   stderr, the manifest byte-identical, no remote call made. This precedes every other step of
-   a mutating command, including the validation of its own arguments beyond what the parser
+   stderr, the release repository unchanged, no remote call made. This precedes every other step
+   of a mutating command, including the validation of its own arguments beyond what the parser
    does. *Class:* `test`.
 2. **A write that fails after a mutation does not raise into a service or an adapter and does
-   not abort the sequence.** `promote --open-pr` is up to four events; stopping after the
-   third leaves a branch without a pull request. The operation completes. Then, on stderr, a
-   line says the operation completed and that N events were not recorded in the audit journal,
-   followed by every one of those events in full, one JSON line each, in order. Exit 3. Once a
-   write has failed, every later event of the command is reported this way too (see the torn
-   line rule above). *Class:* `test`.
+   not abort the sequence.** A promotion is several events; stopping part way leaves a branch
+   without its pull request. The operation completes. Then, on stderr, a line says the operation
+   completed and that N events were not recorded in the audit journal, followed by every one of
+   those events in full, one JSON line each, in order. Exit 3. Once a write has failed, every
+   later event of the command is reported this way too (see the torn line rule above).
+   *Class:* `test`.
 3. **When the operation itself failed** (exit 1) and some of its events missed the journal,
    the same lines are printed, the statement says the operation did not complete, and the exit
    code stays 1. Exit 3 means "completed, audit incomplete" and nothing else.
@@ -184,13 +137,8 @@ Two guards, both shown red before they were trusted (ADR-016 rule 1):
 ### No rotation
 
 Decided, not forgotten. The journal is appended to by a human running a command, a handful of
-lines a day. **Falsifier:** the day anything automatic appends to it (a scheduler, a daemon, a
-command triggered from Slack or from the API), rotation becomes a real task and this section is
-amended. *Class:* `review-only`.
-
-*Amended 2026-10-09 (ADR-027 section 3):* automatic writers use the stream, so the file is still
-appended to only by a person, and this section holds; the falsifier reads "the day anything
-automatic appends to the file".
+lines a day. **Falsifier:** the day anything automatic appends to the file, rotation becomes a
+real task. *Class:* `review-only`.
 
 ### Tests never touch the real home
 
@@ -228,86 +176,20 @@ under each test's `tmp_path`, in the test's process and, through `os.environ`, i
 
 - A mutating command writes to the journal or says, loudly and with the events in full, that
   it did not. A green run now means the event reached a sink.
-- **A container with a read-only `HOME` needs `GORA_AUDIT_LOG` for mutating commands**, set to
-  a path on a writable volume. Without it the command stops before it changes anything: exit 1.
-  Read-only commands and the API are unaffected.
-
-  *Amended 2026-10-08 (correction, ADR-023 section 7):* the API writes too (the note of
-  2026-10-04 above), so a server whose `HOME` is read-only needs `GORA_AUDIT_LOG` as well.
-
-  *Amended 2026-10-09 (ADR-027 section 3):* a server uses the stream (`GORA_AUDIT_LOG=-`), which
-  needs no writable `HOME`.
+- A container with a read-only `HOME` needs `GORA_AUDIT_LOG` for a mutating command; a server
+  uses the stream and needs no writable `HOME`.
 - A journal can contain a line that does not parse: the torn fragment of an event whose write
   failed. A reader skips lines that are not JSON; the event they belonged to was printed on
   stderr when it happened.
-- Each event costs an `fsync`. It is acceptable at the rate a person runs commands, and it is
-  what makes "reached the sink" mean something.
-
-  *Amended 2026-10-22 (correction):* the file's, as the entry of 2026-10-20 says; the stream has no
-  `fsync` (the note of 2026-10-09 in "The sink").
+- Each of the file's events costs an `fsync`. It is acceptable at the rate a person runs
+  commands, and it is what makes "reached the sink" mean something.
 - The journal is a record, not a tamper-evident log: there is no hash chain and no signature.
   Whoever can write the file can edit it. That is outside this decision.
-- Concurrent commands append safely (`O_APPEND`, one write per line), but each holds its own
-  descriptor, so lines of different commands interleave in the order they were written.
-
-  *Amended 2026-10-22 (correction):* the file's, as the entry of 2026-10-20 says; the stream's are
-  in ADR-027 section 3.
+- Concurrent commands append safely to the file (`O_APPEND`, one write per line), but each holds
+  its own descriptor, so the file's lines of different commands interleave in the order they
+  were written.
 - A command's own arguments are validated by the parser first; after that the journal is the
   first thing it opens. A refused command (for example a missing candidate) therefore creates
   an empty journal when none existed.
 - Anything in the environment that used to come from a `.env` must now be exported by the
   process that starts GORA.
-
-## Amendments
-
-### 2026-10-04 — the journal in every process that writes
-
-ADR-023 makes the HTTP API a writer and records who asked for each write. "The sink" is amended
-in place: the journal is attached in every process that writes, the server included.
-
-### 2026-10-08 — its number in its title
-
-The title read `ADR-0017`; it reads `ADR-017`, the form every other ADR and the index use.
-
-### 2026-10-08 — a server with a read-only `HOME` needs `GORA_AUDIT_LOG` too
-
-A correction: Consequences said the API is unaffected by a read-only `HOME`; since the API
-writes (2026-10-04), it needs a writable journal like any process that writes.
-
-### 2026-10-09 — the journal is a stream where nobody runs a command
-
-ADR-027 decides where a pipeline run's and the server's journal is kept. For this ADR: "The journal
-has a path" reads `-` as the stream, never a path; "The sink" gains the stream, standard error, to
-which "Files" and the torn-line rules do not apply; "No rotation" holds, since only a person appends
-to the file; a server needs no writable `HOME` for its journal.
-
-### 2026-10-10 — the commands this ADR names are removed with v0.1
-
-The pull request that adds GORA's release files removes `cut-rc`, `promote` and `rollback`, and
-the tests that held this ADR's rules through them (ADR-026 section 16). The sink keeps its unit
-tests, the adapters keep the guard that no secret reaches an event, and every rule marked `test`
-binds every mutating command of ADR-023 from `gora register` on.
-
-### 2026-10-20 — the stream keeps both torn-line rules
-
-A correction. The note of 2026-10-09 in "The sink" said the torn-line rules do not apply to the
-stream, while failure-policy rule 2, which applies to it, rests on rule 1, and the stream's tail
-is never known. Rule 1 applies to the stream as to the file, and rule 2 before every event. The
-entry of 2026-10-09 above records the earlier reading; ADR-027 section 3 states the stream's
-check. In Consequences, the cost of an `fsync` per event and the safe append of concurrent
-commands are the file's.
-
-### 2026-10-22 — the notes of 2026-10-20 in place in Consequences
-
-A correction. The entry of 2026-10-20 says that, in Consequences, the cost of an `fsync` per
-event and the safe append of concurrent commands are the file's, and no note at the text said
-so. The notes are in place.
-
-### 2026-11-15 — one exception: the signing adapter's workload identity
-
-ADR-023 section 11 decides that GORA's signing keys are held by a signer, reached through the
-signing adapter (ADR-006). For this ADR: "Settings read the process environment only" takes one
-narrow exception, in a note in place. The adapter authenticates as the workload's own identity, a
-projected web-identity token or the run's OIDC token, which is the platform's and not a GORA
-setting, and no other variable of the environment configures it. Every other setting stays
-`GORA_*` only. Decided, not built.
