@@ -476,7 +476,7 @@ writtenBy: 0.3.0
 - **The version before.** For a version of GORA, the version before is the final version that
   GORA's own `prod` held just before it (ADR-011). A version of GORA supports every
   schema version the version before supports, beyond one whose drop the notes of the version
-  before announced; from the announcement on, `gora connect check` reports every file in that
+  before announced; from the announcement on, `gora check` reports every file in that
   schema version.
 - **The policy's schema version decides what GORA writes.** Every state and rejection file GORA
   writes is in the `apiVersion` of the policy at the base it computes from. GORA's required status
@@ -547,7 +547,7 @@ writtenBy: 0.3.0
   request.
 - **L25 holds from the first commit whose `.github/CODEOWNERS` meets the rules below.** The pull
   request that adds the file has no owners on its base: it is decided as the repository's own
-  rules say, and `gora connect check` then checks the file.
+  rules say, and `gora check` then checks the file.
 - **The code-owner file is a condition of connecting.** `.github/CODEOWNERS` is the only one
   (GitHub reads `.github/`, then the root, then `docs/`, and uses the first it finds); its
   patterns are anchored (`/state/`, `/rejections/`, `/artifacts/api/`), since an unanchored one
@@ -555,7 +555,7 @@ writtenBy: 0.3.0
   owners, the release owners; every directory under `artifacts/` has an owner; `/state/` and
   `/rejections/` come last with no owner, since the last matching pattern wins; every owner is a
   visible team or an account with write access, never an email address; and the host reports no
-  error in it (on GitHub, the API that lists CODEOWNERS errors). `gora connect check` refuses
+  error in it (on GitHub, the API that lists CODEOWNERS errors). `gora check` refuses
   the file otherwise, and GORA's required status refuses a pull request that would break one of
   these rules.
 - **Code owners decide who may change policy; approvers decide promotions.** A code-owner rule
