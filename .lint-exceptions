@@ -29,11 +29,6 @@ docs/adr/0024-versions-and-promotion.md
 docs/adr/0025-dependencies-and-migrations.md
 docs/adr/0026-release-repository.md
 docs/adr/0027-release-record.md
-docs/architecture/release-model.md
-docs/catalog
-docs/catalog/workflow-catalog.md
-docs/diagrams
-docs/diagrams/slack-flow.mermaid
 docs/reference/github-plans.md
 docs/reference/gora-vs-feature-based-delivery.md
 README.md
