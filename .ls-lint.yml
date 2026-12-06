@@ -1,0 +1,47 @@
+# The tree of the docs and of .claude/, checked by ls-lint 2.3 through .github/doc-lint.sh.
+#
+# doc-lint.sh runs ls-lint on a copy of the names git tracks or would track, so an ignored path
+# (a worktree under .claude/, a draft) is never read; a path in .lint-exceptions, or under one,
+# is not reported. A directory's block overrides every rule of its parent. `regex:/` matches no
+# name: it forbids a file where it stands, and the file itself is what is reported.
+#
+# doc-lint.sh reports what ls-lint cannot: a skill directory with no SKILL.md, and a file with
+# no extension where only named files are allowed.
+ls:
+  # docs/ holds only these directories and no file of its own.
+  docs:
+    .dir: regex:(docs|architecture|adr|tutorials|how-to|reference|explanation)
+    .md: regex:/
+    .*: regex:/
+    # One map, a kebab-case Markdown file, and nothing else.
+    architecture:
+      .md: kebab-case | exists:1
+      .*: regex:/
+      "*":
+        .dir: exists:0
+    # NNNN-kebab-title.md and nothing else.
+    adr:
+      .md: regex:[0-9]{4}-[a-z0-9]+(-[a-z0-9]+)*
+      .*: regex:/
+      "*":
+        .dir: exists:0
+    "{tutorials,how-to,reference,explanation}":
+      .dir: regex:.+
+  # settings.json and settings.local.json at the top, rules/*.md, agents/*.md, and
+  # skills/<kebab-name>/ holding a SKILL.md and any files beside it.
+  .claude:
+    .dir: regex:(\.claude|rules|agents|skills)
+    .json: regex:settings
+    .local.json: regex:settings
+    .*: regex:/
+    "{rules,agents}":
+      .md: regex:.+
+      .*: regex:/
+      "*":
+        .dir: exists:0
+    skills:
+      .dir: kebab-case
+      .md: regex:/
+      .*: regex:/
+      "*":
+        .dir: kebab-case

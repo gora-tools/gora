@@ -1,0 +1,39 @@
+name: docs
+
+# The docs checks — ls-lint, markdownlint-cli2 and adr-guard — through the same command the
+# host runs, .github/doc-lint.sh, against the pull request's base. It reports; the owner
+# decides: this is not a required check.
+on:
+  pull_request:
+    paths:
+      - "**/*.md"
+      - "docs/**"
+      - ".claude/**"
+      - ".lint-exceptions"
+      - ".ls-lint.yml"
+      - ".markdownlint-cli2.yaml"
+      - ".github/doc-lint.sh"
+      - ".github/adr-guard.py"
+      - ".github/workflows/docs.yml"
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # adr-guard diffs against the base commit, so the history has to reach it.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: doc-lint
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/doc-lint.sh "$BASE"

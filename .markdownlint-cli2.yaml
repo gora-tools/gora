@@ -1,0 +1,37 @@
+# markdownlint-cli2, run by .github/doc-lint.sh on the Markdown files git tracks or would
+# track (it passes them by name, so `globs` serves a run by hand). A path in .lint-exceptions
+# is not reported.
+config:
+  default: true
+  # Tables and code blocks carry paths and command lines that cannot wrap.
+  MD013:
+    line_length: 100
+    tables: false
+    code_blocks: false
+globs:
+  - "**/*.md"
+ignores:
+  - "**/node_modules/**"
+overrides:
+  # CLAUDE.md is the one line that imports AGENTS.md, not a document with a heading.
+  - filter:
+      - "CLAUDE.md"
+    combine: merge
+    config:
+      MD041: false
+  # A decision record has MADR's minimal headings, in order; `*` lets the optional ones in.
+  - filter:
+      - "docs/adr/*.md"
+    combine: merge
+    config:
+      MD043:
+        headings:
+          - "*"
+          - "## Context and Problem Statement"
+          - "*"
+          - "## Considered Options"
+          - "*"
+          - "## Decision Outcome"
+          - "*"
+          - "### Consequences"
+          - "*"
