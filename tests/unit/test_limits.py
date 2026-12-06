@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NO_MACRO = frozenset({"PULL_TIMEOUT"})
 # The outer limit, then the limit it contains: the inner one ends a hung run first.
 NESTED = (
-    ("VERIFY_EXPORT_TIMEOUT", "VERIFY_TIMEOUT"),
+    ("VERIFY_EXPORT_TIMEOUT", "FULL_TIMEOUT"),
     ("VERIFY_LINUX_TIMEOUT", "BEHAVIOUR_TIMEOUT"),
     ("RED_FIRST_TIMEOUT", "DOCKER_BUILD_TIMEOUT"),
     ("ci.yml:check", "CHECK_TIMEOUT"),
@@ -143,7 +143,7 @@ def test_every_bounded_run_is_named_by_its_limit_through_the_macros() -> None:
 
 def test_the_sources_are_read_whole() -> None:
     from_makefile = makefile_limits(_makefile())
-    assert {"VERIFY_TIMEOUT", "VERIFY_LINUX_TIMEOUT", "SMOKE_TIMEOUT", "PULL_TIMEOUT"} <= set(
+    assert {"FULL_TIMEOUT", "VERIFY_LINUX_TIMEOUT", "SMOKE_TIMEOUT", "PULL_TIMEOUT"} <= set(
         from_makefile
     )
     assert all(seconds > 0 for seconds in _limits().values())
@@ -177,7 +177,7 @@ image-smoke:
 def test_an_equal_or_lower_outer_limit_is_red() -> None:
     nested = {
         "VERIFY_EXPORT_TIMEOUT": 720,
-        "VERIFY_TIMEOUT": 600,
+        "FULL_TIMEOUT": 600,
         "VERIFY_LINUX_TIMEOUT": 600,
         "BEHAVIOUR_TIMEOUT": 600,
         "RED_FIRST_TIMEOUT": 1500,

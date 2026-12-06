@@ -36,8 +36,9 @@ in the `Makefile`, and the policy behind them is TESTING.md.
 make sync           # install uv.lock exactly (--locked)
 make check          # source checks, once per commit: ruff, shellcheck, format --check, mypy
 make behaviour      # behaviour checks: pytest
-make verify         # both, on this machine
-make verify-export  # pre-push gate: make verify on committed HEAD, in a fresh export
+make verify         # the source checks of make check: the Run gate before a commit
+make full           # source and behaviour checks, on this machine
+make verify-export  # pre-push gate: make full on committed HEAD, in a fresh export
 make verify-linux   # behaviour checks on HEAD in a Linux container of this host's platform
 make docker-smoke   # build the release image natively, run it read-only and offline
 make red-first      # red-first proof of a check (ADR-016 rule 1); its variables: make help

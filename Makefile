@@ -1,11 +1,12 @@
-.PHONY: help sync sync-test sync-run lint format format-check typecheck test test-cov check check-steps behaviour behaviour-steps verify verify-steps verify-export verify-export-steps verify-linux run-api run-cli docker-platform-check docker-build docker-smoke image-smoke image-scan clean
+.PHONY: help sync sync-test sync-run lint format format-check typecheck test test-cov check check-steps behaviour behaviour-steps verify full full-steps verify-export verify-export-steps verify-linux run-api run-cli docker-platform-check docker-build docker-smoke image-smoke image-scan clean
 
 # Gate-defining file (ADR-0016 rule 7). The gate is defined here once; CI calls these
 # targets (TESTING rule 1).
 #
 # Gates are placed by what they read (ADR-021 section 4). Source checks (`check`: ruff,
 # format, mypy, shellcheck) read text and run once; behaviour checks (`behaviour`: pytest)
-# run code and run on every platform. `verify` runs both. Each syncs only the dependency
+# run code and run on every platform. `full` runs both; `verify` is `check`, the Run gate
+# before a commit, and the tests are the Test gate's (`test`). Each syncs only the dependency
 # group it needs, and installs exactly uv.lock: --locked fails on a lockfile that does not
 # match pyproject.toml instead of rewriting it (rule 4). Each also installs the group
 # `build` and builds the project with it, not isolated: an isolated build resolves the
@@ -41,7 +42,7 @@ GATE_RUN := scripts/gate/run-container.sh
 # Every gate run on the host is bounded from outside by this script: GNU timeout, or no run.
 BOUNDED := scripts/gate/bounded.sh
 # A bounded run is named by its limit's variable, and the name and its value come from these
-# two macros alone, so that they cannot disagree: the report of a run says `VERIFY_TIMEOUT`,
+# two macros alone, so that they cannot disagree: the report of a run says `CHECK_TIMEOUT`,
 # and that is the limit's variable (tests/unit/test_limits.py holds every use to them).
 #   $(call bounded,NAME)           the command prefix of a run bounded by $(NAME)
 #   $(call gate_run,TARGET,NAME)   the command prefix of a container bounded by $(NAME)
@@ -54,7 +55,7 @@ gate_run = $(GATE_RUN) $(1) $(2) $($(2))
 # the network, not by a run.
 CHECK_TIMEOUT ?= 180
 BEHAVIOUR_TIMEOUT ?= 2820
-VERIFY_TIMEOUT ?= 3000
+FULL_TIMEOUT ?= 3000
 VERIFY_EXPORT_TIMEOUT ?= 3060
 VERIFY_LINUX_TIMEOUT ?= 2880
 RED_FIRST_TIMEOUT ?= 1500
@@ -132,11 +133,13 @@ behaviour: ## Behaviour checks, per platform (CI: test): the test group and pyte
 	@exec $(call bounded,BEHAVIOUR_TIMEOUT) $(MAKE) --no-print-directory behaviour-steps
 behaviour-steps: sync-test test
 
-verify: ## Full local gate: source and behaviour checks, check mode, under VERIFY_TIMEOUT
-	@exec $(call bounded,VERIFY_TIMEOUT) $(MAKE) --no-print-directory verify-steps
-verify-steps: sync lint format-check typecheck test
+verify: check ## The source checks of `check`, the Run gate before a commit, under CHECK_TIMEOUT
 
-verify-export: ## Pre-push gate: `make verify` on committed HEAD, in a fresh export, bounded
+full: ## Full local gate: source and behaviour checks, check mode, under FULL_TIMEOUT
+	@exec $(call bounded,FULL_TIMEOUT) $(MAKE) --no-print-directory full-steps
+full-steps: sync lint format-check typecheck test
+
+verify-export: ## Pre-push gate: `make full` on committed HEAD, in a fresh export, bounded
 	@if [ -n "$$(git status --porcelain)" ]; then \
 		echo "verify-export: the working tree is dirty. This target checks the commit, not the tree: commit or stash first." >&2; \
 		exit 1; \
@@ -155,7 +158,7 @@ verify-export-steps:
 		echo "verify-export: the export's index is not HEAD's tree: an ignore rule left a tracked file out" >&2; \
 		exit 1; \
 	fi; \
-	$(MAKE) -C "$$dir" verify; \
+	$(MAKE) -C "$$dir" full; \
 	echo "verify-export: commit $$commit is green"
 # The export's index is exactly HEAD's tracked files, and is checked to be, whatever the
 # host's global excludes say (core.excludesFile is not read): the suite-size guard reads it.

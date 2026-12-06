@@ -18,7 +18,8 @@ what it manages. "Release when it's ready."
      commit.
    - **Behaviour checks**, `make behaviour`: `make sync-test` (the `test` group, and `build`
      as above), then pytest. They run code: on **every supported platform**.
-   - `make verify` runs both on one machine.
+   - `make full` runs both on one machine. `make verify` is `make check`, the Run gate before
+     a commit; the tests are the Test gate's (`make test`).
 
    The development tools are two PEP 735 dependency groups in `pyproject.toml`, installed
    only when a target names one and never in the release image: `test` (pytest,
@@ -70,7 +71,7 @@ what it manages. "Release when it's ready."
    change to a gate-defining file, or a test removed, no longer collected or switched off,
    until it is reviewed (ADR-016 rule 7).
 2. **Gates reproduce production, not the working tree.** The pre-push gate is
-   **`make verify-export`**: `make verify` on committed `HEAD`, in a fresh `git archive`
+   **`make verify-export`**: `make full` on committed `HEAD`, in a fresh `git archive`
    export, so the working tree and the caches cannot make it green. It refuses a dirty tree
    and prints the commit it checked. **`make verify-linux`** runs the behaviour checks on
    `HEAD` inside a Linux container, as root; use it on macOS. `make docker-smoke` builds the
@@ -303,7 +304,7 @@ what it manages. "Release when it's ready."
    - **Tests do not fan subprocesses out over threads.** A child process is started one at a
      time: the conftest `Popen` wrapper raises `ConcurrentSpawnError` for a second one while
      the first is being created, the state every hang above was in.
-   - **Every gate run is bounded from outside.** `make verify`, `verify-export`, `check`,
+   - **Every gate run is bounded from outside.** `make full`, `verify-export`, `check`,
      `behaviour` and `red-first` run under `scripts/gate/bounded.sh`: GNU timeout (`timeout` on Linux,
      `gtimeout` on macOS, from Homebrew coreutils), TERM to every process of the run at the
      limit, KILL 10 s later, exit 124. Without it the gate does not start (exit 2): it never
@@ -369,7 +370,7 @@ what it manages. "Release when it's ready."
      limit (exit 124) is a red gate: a hang is fixed, and a limit the work has outgrown is
      raised in a pull request with its measurement; the sentence of the report line (above) is
      the early sign. An outer limit is above the limits it contains, so that the inner one
-     ends a hung run first: `VERIFY_EXPORT_TIMEOUT` above `VERIFY_TIMEOUT`,
+     ends a hung run first: `VERIFY_EXPORT_TIMEOUT` above `FULL_TIMEOUT`,
      `VERIFY_LINUX_TIMEOUT` above `BEHAVIOUR_TIMEOUT`, `RED_FIRST_TIMEOUT` above
      `DOCKER_BUILD_TIMEOUT`, and CI's `check` and `test` jobs above `CHECK_TIMEOUT` and
      `BEHAVIOUR_TIMEOUT`. `tests/unit/test_limits.py` reads the Makefile and the workflows and

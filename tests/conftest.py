@@ -18,7 +18,7 @@ journal, and a test must never write one to the real home.
 Two more guards, for this suite only (not for a pytester session that copies this file):
 the suite refuses an interpreter whose minor
 version is not the one ``.python-version`` pins, and a full run (``pytest`` with no path,
-as ``make verify`` and CI run it) fails when a test module tracked in the git index was
+as ``make full``, ``make test`` and CI run it) fails when a test module tracked in the git index was
 not collected (ADR-0016 rule 3).
 
 A gate ends (TESTING rule 8): the suite refuses to run unless pytest-timeout gives every

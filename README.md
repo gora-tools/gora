@@ -48,7 +48,7 @@ are `release-policy.yaml`, `artifacts/gora/artifact.yaml` and `.github/CODEOWNER
 section 16); `dev` holds a version of GORA: the first state file was the first promotion
 into `dev`, of the newest eligible candidate; candidates registered before `attest.yml` carry no
 verification summary and are never eligible. CI is the gate every change passes, on native `linux/amd64` and
-`linux/arm64`; `make verify` runs the checks of its `check` and `test` jobs locally, and
+`linux/arm64`; `make full` runs the checks of its `check` and `test` jobs locally, and
 `make docker-smoke` builds and checks the image ([TESTING.md](TESTING.md)).
 
 ## Configuration
