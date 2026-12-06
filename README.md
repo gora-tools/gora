@@ -153,7 +153,6 @@ The release model, with its diagrams and laws, is mapped in
 Decision Records are in [`docs/adr/`](docs/adr/). An accepted ADR changes only in its status;
 a new decision is a new ADR from `docs/adr/0000-template.md`.
 
-Workflow catalog: [`docs/catalog/workflow-catalog.md`](docs/catalog/workflow-catalog.md).
 Background, never a decision:
 [GORA and feature-based delivery](docs/reference/gora-vs-feature-based-delivery.md),
 [prior art](docs/reference/prior-art-bom-poc.md),

@@ -58,6 +58,38 @@ state, Release BOM, release record).
 
 ## 2. The lifecycle
 
+A project's repositories, and who writes what in each (ADR-019 sections 1 to 4, ADR-022
+section 6). A solid arrow is a write, labelled with its writer; the dotted one is a read.
+
+```mermaid
+flowchart LR
+  subgraph CR["code repository"]
+    CI["CI on main"]
+    SC["source commit"]
+  end
+  subgraph REG["registry"]
+    D[("digest: src-commit,<br/>X.Y.Z-rc, X.Y.Z,<br/>attestations")]
+  end
+  subgraph RR["release repository"]
+    P["GORA's pipeline: reconcile<br/>App's secret in a main-only environment"]
+    AT["GORA's attester"]
+    S[("state/, rejections/,<br/>tags prod/*")]
+  end
+  H["people: owners"]
+  CDS["CD and test systems"]
+  H -->|"people: pull requests"| CR
+  H -->|"people: policy, declarations, CODEOWNERS;<br/>reviews, requests"| RR
+  CI -->|"CI: digest, provenance, src-commit"| D
+  P -->|"GORA: X.Y.Z-rc, X.Y.Z"| D
+  AT -->|"GORA's attester: summaries"| D
+  P -->|"GORA's App: tags v*"| SC
+  P -->|"GORA: its PRs, its status, prod/*"| S
+  S -.->|"CD reads state/, deploys the digest"| CDS
+  CDS -->|"reporters: verification statuses"| S
+```
+
+The lifecycle of one change, from a branch to `prod`:
+
 ```mermaid
 flowchart LR
   PR["pull request<br/>branch from main"] -->|"squash, tested as it lands"| M["commit on main"]
@@ -385,7 +417,7 @@ GORA sets the conditions; a project that does not meet them is not connected (AD
 section 3, L23). A project has one release repository and any number of code repositories
 (ADR-019 section 1), and each kind has its own conditions.
 
-**A code repository**
+### A code repository
 
 - `main` protected: pull requests only, squash only, linear history, no force-push, no deletion.
 - Every commit tested as it lands: required checks in strict (up-to-date) mode, or a merge
@@ -402,7 +434,7 @@ section 3, L23). A project has one release repository and any number of code rep
   build filter in CI saves work and decides nothing (ADR-019 section 3).
 - `main` always promotable: unfinished work behind flags.
 
-**The release repository**
+### The release repository
 
 - `main` protected: pull requests only, squash only, linear history, no force-push, no deletion;
   its squash commits take the PR title and body. It deletes head branches after merge and allows
