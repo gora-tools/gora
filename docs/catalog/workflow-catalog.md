@@ -98,5 +98,5 @@ not a wait inside GORA, so none needs a durable-execution engine (ADR-023 sectio
 3. Deployment Verification Workflow
 4. Incident Triage Workflow
 
-The milestones are in [ADR-009](../adr/0009-mvp-scope-and-milestones.md); the order of work is
+The MVP and its exit are in [ADR-009](../adr/0009-mvp-scope-and-exit.md); the order of work is
 in the backlog (`CLAUDE.md`, "Notes").
