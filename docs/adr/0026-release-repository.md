@@ -1,47 +1,18 @@
 # ADR-026: The Release Repository — Files, Writers and Schema
 
-**Status:** Accepted (decision); implementation pending
+**Status:** Accepted
 **Date:** 2026-10-09
-**Amends:** ADR-003, ADR-008, ADR-011, ADR-013, ADR-018, ADR-019, ADR-022, ADR-023, ADR-024
-**Amended:** 2026-10-09 — attesters; a signer is an identity or a key (ADR-027)
-**Amended:** 2026-10-09 — what the loader refuses and how the writer quotes (correction)
-**Amended:** 2026-10-09 — what the models hold beyond the text
-**Amended:** 2026-10-09 — a release file is a regular file
-**Amended:** 2026-10-10 — a CI identity is bound to its repository (ADR-027)
-**Amended:** 2026-10-11 — release files only; `stable` before the first candidate (correction)
-**Amended:** 2026-10-20 — the head of `gora changes` is the host's (ADR-006)
-**Amended:** 2026-11-15 — `gora changes`: the project and the clone are given, and "after its declaration" is decided
-**Amended:** 2026-11-28 — `gora changes --head`: candidate.yml gives the pushed commit as the head
-**Amended:** 2026-11-29 — the refusal of a builder's source ref other than `main` is built in the evidence check
-**Amended:** 2026-11-30 — registration runs that check and writes the rc tag
-**Amended:** 2026-12-01 — `evidence.vsa` is the SHA-256 of the VSA's DSSE payload
-**Amended:** 2026-12-02 — the first state file is the newest eligible candidate's
 
 ---
 
 ## Context
 
-ADR-019 section 1 and ADR-023 section 3 decided that a project is one release repository, the
-single source of truth for one system, the same for one artifact or a hundred, and that each
-artifact has its own directory there so a team owns its declaration. They left the files and
-their schema open. ADR-022 to ADR-025 then decided what those files must carry: a candidate per
-merge, a version per candidate, stages as an ordered list ending in `prod`, gates `auto` and
-`approval`, rejections, rollbacks that hold the stage, and no dependencies between artifacts.
-
-Today GORA's own release repository holds one file, `release-manifest.yaml` (schema v0.1,
-ADR-003): one artifact, a `candidate` block and a release line, none of which the model keeps.
-There is no `release-policy.yaml`. The manifest is read with PyYAML, a YAML 1.1 loader.
-
-Open before registration and the stage loop can be built (release-model section 13):
-
-- which files the release repository holds, who writes each, and where a stage's state lives;
-- their format, their schema, and how both change over time;
-- how a pipeline asks GORA whether a commit changed an artifact's inputs (ADR-022 section 4 says
-  the workflow asks GORA; ADR-023 section 2 has no command for it);
-- the form of a rejection (ADR-022 section 8 and ADR-023 section 10 left it open);
-- how artifacts and stages are added and removed;
-- whether a hundred services need groups beyond the artifact;
-- how GORA itself guarantees that a change of policy is its owners' decision.
+ADR-019 section 1 and ADR-023 section 3 decided that a project is one release repository, the single
+source of truth for one system, the same for one artifact or a hundred, and that each artifact has
+its own directory there so a team owns its declaration. They left the files and their schema open.
+ADR-022 to ADR-025 then decided what those files must carry: a candidate per merge, a version per
+candidate, three stages, gates `auto` and `approval`, rejections, rollbacks that hold the stage, and
+no dependencies between artifacts.
 
 The audit journal under automatic writes, the change log and the Release BOM are the release
 record, left to ADR-027. The SBOM a candidate carries is ADR-018 section 2's, one CycloneDX
@@ -82,7 +53,7 @@ rejections/<artifact>/<X.Y.Z>.yaml   kind Rejection   GORA only, through its pul
   in source control under review and gates who may release by access control; here the review is
   the owners' decision and the access control is the policy.
 - **The manifest is the `state/` tree.** `release-manifest.yaml` is retired (section 16).
-- **No release file is ever an input** (L8, section 9).
+- **A release file is never an input:** the release repository holds no code (ADR-019).
 - **Nothing else is a release file.** What a CD system renders from the state is its own output,
   never a source of truth. On another code host, that host's own code-owner file takes the place
   of `.github/CODEOWNERS`, as its connector names.
@@ -133,41 +104,34 @@ writtenBy: 0.3.0           # in a StageState and a Rejection only: the GORA vers
   the wild use it, it never changes.
 - **The version is `v1alpha1`** until the first external project connects; then `v1`
   (section 12).
-- **Path and content agree.** `release-policy.yaml` is at the root; the `Artifact` named `api`
-  is `artifacts/api/artifact.yaml`; the `StageState` of `api` in `qa` is `state/qa/api.yaml`; the
-  `Rejection` of `api` version `1.1.0` is `rejections/api/1.1.0.yaml`. A file whose path and
+- **Path and content agree.** `release-policy.yaml` is at the root; the `Artifact` named `api` is
+  `artifacts/api/artifact.yaml`; the `StageState` of `api` in `staging` is `state/staging/api.yaml`;
+  the `Rejection` of `api` version `1.1.0` is `rejections/api/1.1.0.yaml`. A file whose path and
   content disagree is refused, and so is any other file under `artifacts/`, `state/` or
-  `rejections/`, beyond the files of a retiring artifact or a removed stage and the rejections of
-  a retired artifact (section 14).
-
-  *Amended 2026-10-09 (from building the rules between files):* a release file is a regular file
-  of its commit (git mode `100644`). In a checkout, which is what a CD system reads, a symbolic
-  link would give the path another file's content; an executable bit means nothing for a release
-  file; a gitlink is another repository. Each is refused, and so is a path under `artifacts/`,
-  `state/` or `rejections/` that is not UTF-8.
-- **Names.** Artifact and stage names follow the stage grammar of ADR-003: an RFC 1123 label,
-  letter first, at most 63 characters. They share one namespace: no artifact shares a name with a
-  stage, so a version tag never looks like a state tag, and a name the history has used for
-  either is never used again by either, beyond a declaration restored while its retirement is
-  open (section 14). The last stage is `prod`. A project is named by its release repository's
+  `rejections/`, beyond the files of a retiring artifact or a removed stage and the rejections of a
+  retired artifact (section 14). A release file is a regular file of its commit (git mode `100644`).
+  In a checkout, which is what a CD system reads, a symbolic link would give the path another file's
+  content; an executable bit means nothing for a release file; a gitlink is another repository. Each
+  is refused, and so is a path under `artifacts/`, `state/` or `rejections/` that is not UTF-8.
+- **Names.** Artifact and stage names follow the stage grammar of ADR-003: an RFC 1123 label, letter
+  first, at most 63 characters. They share one namespace: no artifact shares a name with a stage, so
+  a version tag never looks like a state tag, and a name the history has used for either is never
+  used again by either, beyond a declaration restored while its retirement is open (section 14). The
+  stages are `dev`, `staging` and `prod` (ADR-004). A project is named by its release repository's
   path (ADR-023 section 3); no file repeats it.
-- **Other identifiers** are checked against a grammar too, as ADR-003 asks of every identifier:
-  the names of verifications and builders follow the same RFC 1123 label grammar; a principal is
-  `team/<slug>` or `user/<login>`, a team or an account of the code host, in the host's own
-  grammar for those names, and `app/<slug>`, an App of the code host, only as a reporter; a
-  repository is its path on the host, `github.com/<owner>/<name>`, in lower case; an input is a
-  glob of section 9. An email address is never a principal (ADR-023 section 7).
-
-  *Amended 2026-10-09 (ADR-027 section 7):* attester names follow the same label grammar;
-  `publicKey` is a PEM SubjectPublicKeyInfo of an ECDSA P-256 or Ed25519 key; `sigstore` is
-  `public` or `github`.
-
-  *Amended 2026-10-09 (from building the models):* the grammars are the rows of ADR-003's
-  "Identifier grammar". Principals, reporters and source repositories are in lower case, since the
-  host compares them without case. A signer's `identity` is an `https` URI, a workload's, never an
-  email address, and its `issuer` an `https` URL (ADR-027 section 7). A `publicKey` is strict RFC
-  7468 PEM of an uncompressed P-256 point on the curve, or of an Ed25519 key that decodes and is not
-  of small order, which would let anyone forge its signatures.
+- **Other identifiers** are checked against a grammar too, as ADR-003 asks of every identifier: the
+  names of verifications and builders follow the same RFC 1123 label grammar; a principal is
+  `team/<slug>` or `user/<login>`, a team or an account of the code host, in the host's own grammar
+  for those names, and `app/<slug>`, an App of the code host, only as a reporter; a repository is
+  its path on the host, `github.com/<owner>/<name>`, in lower case; an input is a glob of section 9.
+  An email address is never a principal (ADR-023 section 7). Attester names follow the same label
+  grammar; `publicKey` is a PEM SubjectPublicKeyInfo of an ECDSA P-256 or Ed25519 key; `sigstore` is
+  `public` or `github`. The grammars are ADR-003's grammar, held in
+  `src/gora/domain/release/identifiers.py`. Principals, reporters and source repositories are in
+  lower case, since the host compares them without case. A signer's `identity` is an `https` URI, a
+  workload's, never an email address, and its `issuer` an `https` URL (ADR-027 section 7). A
+  `publicKey` is strict RFC 7468 PEM of an uncompressed P-256 point on the curve, or of an Ed25519
+  key that decodes and is not of small order, which would let anyone forge its signatures.
 
 ### 4. Policy
 
@@ -181,10 +145,6 @@ spec:
     - name: dev
       gate: auto
       verify: [deploy, integration]
-    - name: qa
-      gate: approval
-      approvers: { team/qa: 1 }
-      verify: [deploy, e2e]
     - name: staging
       gate: approval
       approvers: { team/qa: 1 }
@@ -210,10 +170,9 @@ spec:
         <base64>
         -----END PUBLIC KEY-----
   requests:
-    promote:  { dev: [team/developers], qa: [team/qa], staging: [team/qa],
+    promote:  { dev: [team/developers], staging: [team/qa],
                 prod: [team/release-owners] }
     rollback: { dev: [team/developers, team/release-owners],
-                qa: [team/qa, team/release-owners],
                 staging: [team/qa, team/release-owners], prod: [team/release-owners] }
     reject:   [team/qa, team/release-owners]
     migrate:  [team/release-owners]
@@ -225,30 +184,25 @@ spec:
 - **The release owners are not a field.** They are the code owners of `release-policy.yaml` and
   `.github/CODEOWNERS`, which `.github/CODEOWNERS` names, the same for both (section 13); a second
   statement of them could contradict the first.
-- **`stages`** is the ordered promotion graph. Each stage has a gate, `auto` or `approval`, and
-  at least one verification. `approvers` maps a group to the number of reviews it must give
-  (ADR-022 section 7, ADR-023 section 8); a number is at least 1 and at most the group's members.
-  A gate is met when one review can be assigned to each required place, each review from a
-  distinct person who belongs to the group of its place. An `auto` stage names no approvers, and
-  `prod`, when its gate is `approval`, names its own; a pipeline with no person in it has every
-  gate `auto`, `prod` included (ADR-024 section 5).
+- **`stages`** are the three stages, `dev`, `staging` and `prod`, in that order (ADR-004). Each
+  stage has a gate, `auto` or `approval`, and at least one verification. `approvers` maps a group to
+  the number of reviews it must give (ADR-022 section 7, ADR-023 section 8); a number is at least 1
+  and at most the group's members. A gate is met when one review can be assigned to each required
+  place, each review from a distinct person who belongs to the group of its place. An `auto` stage
+  names no approvers, and `prod`, when its gate is `approval`, names its own; a pipeline with no
+  person in it has every gate `auto`, `prod` included (ADR-024 section 5).
 - **`reporters`** name, for each verification, the one identity whose commit status GORA counts
   (ADR-024 section 7): a dedicated App, never GORA's own identity and never a token any workflow
   of the repository can use. Every verification named in the policy or a declaration has one.
 - **`builders`** are the trusted signers of ADR-018 section 3, each named, with an issuer and an
-  exact identity, no pattern. The release owners decide whom to trust; a declaration chooses
-  among them.
-
-  *Amended 2026-10-09 (ADR-027 sections 2 and 7):* the policy also has `attesters`, the signers
-  whose verification summaries GORA counts, named like builders. Every builder and every attester
-  is either a Sigstore identity (an issuer, an exact identity and `sigstore`, the instance:
-  `public` by default, or `github`) or a public key (`publicKey`, in PEM).
-
-  *Amended 2026-10-10 (ADR-027 section 7):* a Sigstore identity of a CI workload counts only from
-  a certificate that names the repository it signs for, by its immutable identifier, at
-  `refs/heads/main`: a builder's, the artifact's source repository, with the source commit the
-  image carries; an attester's, the release repository. The policy names none of this, since
-  it follows from the signer's role.
+  exact identity, no pattern. The release owners decide whom to trust; a declaration chooses among
+  them. The policy also has `attesters`, the signers whose verification summaries GORA counts, named
+  like builders. Every builder and every attester is either a Sigstore identity (an issuer, an exact
+  identity and `sigstore`, the instance: `public` by default, or `github`) or a public key
+  (`publicKey`, in PEM). A Sigstore identity of a CI workload counts only from a certificate that
+  names the repository it signs for, by its immutable identifier, at `refs/heads/main`: a builder's,
+  the artifact's source repository, with the source commit the image carries; an attester's, the
+  release repository. The policy names none of this, since it follows from the signer's role.
 - **`requests`** name who may ask for each action, per stage for `promote` and `rollback`
   (ADR-023 section 7), and who may ask for a migration of the state (section 12). Every stage
   names who may ask for `promote` and for `rollback`, so a stage held after a rollback always has
@@ -260,10 +214,7 @@ spec:
   types (ADR-018 section 2) and the provenance fields a verifier checks (ADR-018 section 3), is
   the same for every project and is not a field, so no policy can weaken it (L23).
 - **`branchAgeDays`** is the age past which `gora branches` reports an unmerged branch (L6).
-
-  *Amended 2026-10-09 (from building the models):* the example gains `attesters`, which every
-  policy names, since without one no result of a verification counts (ADR-027 section 2). The
-  model also holds:
+- **The models also hold:**
   - a `user/` approver's number is 1, since a user gives one review;
   - no signer is both a builder and an attester, so no build can sign verification results
     (ADR-027 section 7): two keys are one signer when their key is the same, two identities when
@@ -296,15 +247,14 @@ spec:
   initialVersion: 0.1.0-rc
   stable: false
   stages:
-    qa:
+    staging:
       approvers: { team/api-qa: 1 }
       verify: [contract]
 ```
 
-- **`source.repository`** is the code repository the artifact is built from; with one repository
-  for code and release files, it is the release repository itself. It may change only to a
-  repository that holds every version tag of the artifact, as when a repository is moved, and
-  where no other artifact has the same tag prefix.
+- **`source.repository`** is the code repository the artifact is built from, never the release
+  repository (ADR-019). It may change only to a repository that holds every version tag of the
+  artifact, as when a repository is moved, and where no other artifact has the same tag prefix.
 - **`image`** is the image repository the artifact is pushed to. It may change only to a
   repository that holds every digest of the artifact a stage holds or may roll back to, as when a
   registry is moved and the digests are copied with it; from then on GORA writes the new image
@@ -314,28 +264,23 @@ spec:
   its empty prefix when a second is declared, so its tags never change. The prefix never changes
   once a version tag exists. One pull request declares at most one artifact for a source repository
   that has none yet, so "first" is never ambiguous.
-- **`builders`** names one or more of the policy's builders; a candidate's evidence must be
-  signed by one of them (ADR-018 section 3). A builder is switched by adding the new one, then
-  removing the old one once no stage holds a digest it signed and none waits in a stage. A
-  builder may serve many artifacts, so what keeps a CI from registering into another artifact
-  (ADR-023 section 3) is the whole of the check: a builder the artifact names, and provenance
-  whose source repository is the artifact's and whose subject is a digest in the artifact's
-  image.
-
-  *Amended 2026-10-10 (ADR-027 section 7):* and a certificate bound to the artifact's source
-  repository, at `refs/heads/main`, for the source commit the image carries.
+- **`builders`** names one or more of the policy's builders; a candidate's evidence must be signed
+  by one of them (ADR-018 section 3). A builder is switched by adding the new one, then removing the
+  old one once no stage holds a digest it signed and none waits in a stage. A builder may serve many
+  artifacts, so what keeps a CI from registering into another artifact (ADR-023 section 3) is the
+  whole of the check: a builder the artifact names, provenance whose source repository is the
+  artifact's and whose subject is a digest in the artifact's image, and a certificate bound to the
+  artifact's source repository, at `refs/heads/main`, for the source commit the image carries.
 - **`initialVersion`** is the first candidate's version (ADR-024 section 1), `X.Y.Z-rc`, ordered
   after every version tag of the artifact that exists (release-model section 9). It may change
   until the artifact's first candidate is registered, and never after.
 - **`stable`** is the declaration that the major version leaves `0` (ADR-024 section 1): once
   `true`, the next candidate is at least `1.0.0-rc`, and it never goes back to `false`. A new
-  declaration with `stable: true` has an `initialVersion` of at least `1.0.0-rc`.
-
-  *Amended 2026-10-11 (ADR-024 section 1):* a declaration that turns `stable` on before its
-  first candidate can still hold an `initialVersion` below `1.0.0-rc`, since the rules of one
-  file cannot tell whether a candidate is registered. Registration refuses that first
-  candidate (L11) until a person raises `initialVersion`, and GORA's required status refuses
-  that change of policy (L23), a rule that needs the registered candidates.
+  declaration with `stable: true` has an `initialVersion` of at least `1.0.0-rc`. A declaration that
+  turns `stable` on before its first candidate can still hold an `initialVersion` below `1.0.0-rc`,
+  since the rules of one file cannot tell whether a candidate is registered. Registration refuses
+  that first candidate (L11) until a person raises `initialVersion`, and GORA's required status
+  refuses that change of policy (L23), a rule that needs the registered candidates.
 - **`stages`** adds to the policy for this artifact, stage by stage, and never takes away:
   - `verify` adds verifications to the stage's list;
   - `approvers`, on an `approval` stage only, adds groups; for a group the stage also names, the
@@ -355,7 +300,7 @@ Written by GORA only, one per artifact and stage the artifact has entered:
 apiVersion: gora.tools/v1alpha1
 kind: StageState
 metadata:
-  stage: qa
+  stage: staging
   artifact: api
 spec:
   image: ghcr.io/acme/cally-api
@@ -414,14 +359,12 @@ writtenBy: 0.3.0
 - **One file per digest.** The rc and the final version of a digest are one build, so the file
   is named by `X.Y.Z` and rejects both names (ADR-023 section 10). Versions are never reused
   (L11), so the name is unique.
-- **`reason`** is the text the person gave. Who asked is not in Git (ADR-023 section 6): the
-  host's record of the pull request and the audit journal keep it.
-
-  *Amended 2026-10-09 (from building the models):* a reason is one line of 1 to 500
-  characters, with no control or format character (bidirectional controls included), no space
-  but U+0020, and none at either end, so it fits a pull request title and a tag message. Which
-  characters those are is a fixed table in GORA's code (Unicode 15.0), never the running
-  Python's, so every version of GORA reads the same reasons.
+- **`reason`** is the text the person gave. Who asked is not in Git (ADR-023 section 6): the host's
+  record of the pull request and the audit journal keep it. A reason is one line of 1 to 500
+  characters, with no control or format character (bidirectional controls included), no space but
+  U+0020, and none at either end, so it fits a pull request title and a tag message. Which
+  characters those are is a fixed table in GORA's code (Unicode 15.0), never the running Python's,
+  so every version of GORA reads the same reasons.
 - **A rejection's content never changes and the file is never removed** (L16). A rejected
   version never moves forward and is never a rollback target (L12, L18).
 - **A rejection on its own** is a pull request from `gora/reject/<artifact>/<version>` that adds
@@ -439,7 +382,7 @@ writtenBy: 0.3.0
 | Rollback kind A, `gora/promote/<stage>/<artifact>` | writes that file; adds the rejection of the version it leaves | the checks pass; the request decided |
 | Rollback kind B, `gora/rollback/prod` | writes every file it moves; adds the rejections it names | the checks pass; the request decided |
 | Rejection, `gora/reject/<artifact>/<version>` | adds `rejections/<artifact>/<X.Y.Z>.yaml` | the checks pass; the request decided |
-| Retirement, `gora/retire/<name>` | deletes the files of a retiring artifact or a removed stage | the checks pass; people decided (section 14) |
+| Retirement, `gora/retire/<artifact>` | deletes the files of a retiring artifact | the checks pass; people decided (section 14) |
 | Migration, `gora/migrate` | rewrites GORA's files in the policy's version, content unchanged | the checks pass; the request decided |
 
 - **A promotion writes the stage before's content** (L12): the same digest, version (`X.Y.Z`
@@ -447,11 +390,8 @@ writtenBy: 0.3.0
   evidence of the check it made. The first stage's entry is written from the registered candidate.
 - **A platform state** is a first-parent commit of `main` that adds, deletes or changes the
   content of an entry under `state/prod/` (L17). A migration changes no content and is not one.
-- **Titles** (ADR-024 section 8, extended): `retire(<name>): <artifact | stage>` and
+- **Titles** (ADR-024 section 8, extended): `retire(<artifact>): artifact` and
   `migrate: <from> to <to>`.
-- **Trailers**, under the rules of ADR-023 section 6: `Gora-promotion: <stage> <artifact>
-  <version> <digest>` for every entry a pull request sets, `Gora-rejection: <artifact> <version>
-  <digest>`, `Gora-retirement: <name>` and `Gora-migration: <from> <to>`.
 - **Open pull requests** (L14): a retirement counts as the open pull request of every pair whose
   file it deletes. A migration counts for none: it changes no content, GORA recomputes it when
   `main` moves, and a promotion merged meanwhile is carried into it.
@@ -460,73 +400,31 @@ writtenBy: 0.3.0
 
 - **Glob grammar.** An input is a path relative to the source repository's root, matched
   case-sensitively: `*` within one path component, `**` across components, `?` one character,
-  `[...]` a class. No negation, no `..`, no leading `/`, no backslash.
-
-  *Amended 2026-10-09 (from building the models):* a glob means what git's `glob` pathspec magic
-  means, so a pipeline that asks git sees the paths GORA matches: a glob matches the path it spells
-  and every path under it, and one with `*`, `?` or `[` also every path its pattern matches.
-  Matching is on the bytes of the path as git gives them, as git's is, so `?` is one byte, not the
-  one character the text above says: the same only in an ASCII path. The grammar, classes included,
-  is ADR-003's.
-- **No release file is ever an input.** Where the source repository is the release repository,
-  `release-policy.yaml`, `.github/CODEOWNERS`, `artifacts/**`, `state/**` and `rejections/**` are
-  removed from every input set before matching, and a glob whose fixed leading components name
-  one of them is refused. A commit that changes only release files, a merged promotion included,
-  never creates a candidate (L8).
-
-  *Amended 2026-10-11 (correction):* "never creates a candidate" means by its own change: a
-  commit that changes only release files changes no input, so it is a candidate only when it
-  carries a change of inputs whose build was never registered (L8, ADR-022 section 4).
-- **`gora changes [--source REPOSITORY] [--head HEAD] [COMMIT]`** is a read command: it lists the
-  artifacts declared with that source repository whose inputs at COMMIT differ from those of
-  their newest registered candidate. HEAD is the head of `main` it judges at: the commit `--head`
-  gives, a full object name the caller has from the code host, else the head of `main` as the code
-  host gives it; COMMIT defaults to HEAD. `.github/workflows/candidate.yml` gives the pushed
-  commit of the push event, so a run reads the history and the declarations of the commit pushed,
-  whatever is merged after it; the tags and the registered candidates are read from the code host
-  when it runs. `--output json` gives the list a pipeline builds. API:
-  `GET /v1/projects/{p}/changes?source={repository}&commit={sha}`, which takes no head.
-
-  *Amended 2026-10-20 (ADR-006, Git adapter):* "its head" is the head of `main` as the code host
-  gives it, and the clone supplies the commits' content: a ref is the host's state, never
-  the clone's.
-
-  *Amended 2026-11-15 (ADR-023 section 3):* the defaults do not come from the clone, and
-  "Defaults: the repository of the current clone and its head" is replaced. The project is
-  `-p, --project`, else the setting `GORA_PROJECT`, else a usage error that names both; the
-  `--source` default is the project; the clone is the working directory, as given, never searched
-  for upward, and nothing is fetched into it. The API route `GET /v1/projects/{p}/changes` waits
-  for the server's clones: the server holds none, and the Git adapter reads a full local clone
-  only (ADR-006). Built for the project whose code and release files share one repository
-  (`S == R`): a source other than the project, the separate shape below, is refused by name.
-- **An artifact with no registered candidate** is listed for every first-parent commit of its
-  source repository merged after its declaration was merged (the host's merge times), other than
-  a commit that changes only release files. The first build after its declaration is its first
-  candidate (ADR-022 section 4, ADR-024 section 1).
-
-  *Amended 2026-10-11 (correction, ADR-024 section 1):* "the first build after its declaration"
-  is the first that GORA registers: a build may fail, or finish after a newer commit is
-  registered.
-
-  *Amended 2026-11-15 (built in part):* how "merged after its declaration was merged" is decided.
-  Where the source repository is the release repository, by first-parent order: the boundary is
-  the newest commit of the head's first-parent chain that adds the declaration, a declaration
-  deleted and declared again counting from its newest, and the commits after it count (built:
-  `GitRepository.added_at`, ADR-006). Where the source repository is another repository, by the
-  committer dates of the squash commits of both `main`s, since L2 makes the host the committer of
-  each, as release-model already reads it for platform states: a source commit counts only when
-  its committer time is strictly later than the declaration's, so a commit of the same second
-  does not count. That needs a full clone of the release repository and reading it as GORA's App
-  (ADR-022 section 14). It is decided, not built, and `gora changes` refuses it by name; "the
-  host's merge times" above is replaced.
-- It refuses a commit off the first-parent chain of HEAD (L1, L5), and reads the declarations at
-  HEAD: a candidate is judged by the declarations of the head it is asked at. When HEAD is COMMIT,
-  as `candidate.yml` gives them, that check refuses nothing, and L1 is held elsewhere: the job
-  `guard` of `candidate.yml` lets only `refs/heads/main` ask, and registration refuses a build
-  whose builder's certificate names a source ref other than `refs/heads/main`
-  (`1.3.6.1.4.1.57264.1.14`, L5; built in the evidence check, which `gora register` runs, with
-  or without `--dry-run`, and registration writes the rc tag only once it passes). `gora register`
-  checks L8 again before it registers, since a declaration may change between the two.
+  `[...]` a class. No negation, no `..`, no leading `/`, no backslash. A glob means what git's
+  `glob` pathspec magic means, so a pipeline that asks git sees the paths GORA matches: a glob
+  matches the path it spells and every path under it, and one with `*`, `?` or `[` also every path
+  its pattern matches. Matching is on the bytes of the path as git gives them, as git's is, so `?`
+  is one byte, not the one character the text above says: the same only in an ASCII path. The
+  grammar, classes included, is ADR-003's.
+- **Inputs are paths of the code repository.** The release repository holds no code, so no input can
+  name a release file.
+- **`gora changes [--source REPOSITORY] [COMMIT]`** is a read command: it lists the artifacts
+  declared with that code repository whose inputs at COMMIT differ from those of their newest
+  registered candidate, and every such artifact with no candidate registered. It reads the
+  declarations at the head of the release repository's `main`, the code repository's content from a
+  full clone, and the tags and registered candidates from the code host. The project is `-p,
+  --project`, else the setting `GORA_PROJECT`; the clone is given, never searched for, and nothing
+  is fetched into it. `--output json` gives the list. API: `GET
+  /v1/projects/{p}/changes?source={repository}&commit={sha}`, served once the server holds clones.
+- **An artifact with no registered candidate** is listed for any commit it is asked about. Its first
+  candidate is the first build GORA registers (ADR-024): no clock of either repository decides it.
+- **GORA finds a build** through the registry tag `src-<commit>` the build leaves. The tag is a
+  pointer and carries no trust: the digest it names counts only when its provenance binds it to that
+  commit, that code repository, `main` and a builder the declaration names (ADR-018).
+- **Registration decides candidacy.** It refuses a commit off the first-parent chain of the code
+  repository's `main` (L1, L5) and a build whose builder's certificate names a source ref other than
+  `refs/heads/main` (L5), and it runs the check of `gora changes` again before it registers, since a
+  declaration may change between the two (L8).
 
 ### 10. Strict parsing and canonical writing
 
