@@ -233,9 +233,9 @@ artifact from there, the same for every stage:
 2. **Gate.** The stage's gate decides when the pull request may merge:
    - `auto`: when the other required checks pass;
    - `approval`: when the other required checks pass and the approvals the policy names are
-     given, for example `approvers: { qa: 1, release-owners: 1 }`. Approvals are reviews on the
-     pull request by members of the named groups, given by distinct people: one review counts
-     toward one group.
+     given, for example `approvers: { team/qa: 1, team/release-owners: 1 }`. Approvals are
+     reviews on the pull request by members of the named groups, given by distinct people: one
+     review counts toward one group.
 
    GORA's required status, the commit status with the context `gora`, turns green when its gate is
    met, and the host's auto-merge merges the pull request. The required status is bound to GORA's
