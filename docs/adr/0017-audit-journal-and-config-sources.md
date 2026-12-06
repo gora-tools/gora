@@ -28,7 +28,7 @@ Out of scope here, and not decided: trust and digest verification.
 ### Settings read the process environment only
 
 `Settings` has no `env_file`. No other default file is added: no file in `$XDG_CONFIG_HOME`, no
-file beside the manifest. The one thing that loads a file into a process is the human-only
+file beside the release files. The one thing that loads a file into a process is the human-only
 `gora-dogfood` function in the workspace, which sets variables in a subshell. Whoever starts the
 process sets its secrets; GORA never goes looking for them. `.env.example` is deleted and the
 README documents every `GORA_*` name, its meaning and its default, without values.
