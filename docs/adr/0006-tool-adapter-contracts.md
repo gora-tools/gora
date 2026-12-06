@@ -7,7 +7,7 @@
 
 ## Context
 
-GORA reaches external systems: the code host, the registry, Git, Sigstore, Slack and a signer.
+GORA reaches external systems: the code host, the registry, Git, Slack and, later, a signer.
 Without explicit boundaries these integrations become uncontrolled, unauditable and dangerous.
 
 ## Decision
@@ -107,7 +107,7 @@ credential provider's included.
 
 Serves `BundleVerifier`: verifies a bundle against the signers the policy names and returns the
 payload and the certificate's fields; the evidence rules stay in the domain. It never returns a
-payload from a signer the caller did not name. Everything it raises leaves as its own error. The
+payload from a signer the caller did not name. Everything it raises leaves as `SigstoreError`. The
 library and the pinned root are ADR-005's.
 
 ### Registry
