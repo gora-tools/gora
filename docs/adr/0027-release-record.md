@@ -1,23 +1,7 @@
 # ADR-027: The Release Record — Verification Results, Signers, Journal, Change Log, Release BOM
 
-**Status:** Accepted (decision); implementation pending
+**Status:** Accepted
 **Date:** 2026-10-09
-**Amends:** ADR-006, ADR-007, ADR-009, ADR-011, ADR-017, ADR-018, ADR-019, ADR-022, ADR-023, ADR-024, ADR-026
-**Amended:** 2026-10-09 — a signer's identity in `gora.tools/v1alpha1` (ADR-026)
-**Amended:** 2026-10-10 — a CI identity is bound to its repository; GORA's attester is keyless
-**Amended:** 2026-10-11 — an rc tag's trailer is read back (correction)
-**Amended:** 2026-10-16 — a key signs without a log from cosign 3.0.3 (correction)
-**Amended:** 2026-10-19 — one form of provenance; a key builder gives Build L2 (ADR-018)
-**Amended:** 2026-10-20 — the stream's newline before each event, and its check (ADR-017)
-**Amended:** 2026-11-26 — the statement is in-toto v1 or v0.1 (ADR-018)
-**Amended:** 2026-11-27 — a statement cosign wrote is a fixture (ADR-018)
-**Amended:** 2026-11-27 — GHCR does not serve the referrers API (ADR-018)
-**Amended:** 2026-11-28 — the tag-started build is removed; build.yml is the only build (ADR-011)
-**Amended:** 2026-11-29 — a change log line puts the scope first (correction)
-**Amended:** 2026-11-30 — the reading of the evidence check's summary is built (`gora summary`)
-**Amended:** 2026-12-01 — the attester `attest.yml` is built; its summaries sit behind the fallback tag
-**Amended:** 2026-12-02 — the first state file is the newest eligible candidate's
-**Amended:** 2026-12-03 — section 2: a verification's result is the union of its counted results, red over green over neither, not the newest
 
 ---
 
@@ -69,7 +53,7 @@ its work, the better: what customers ask of it is security, privacy and reliabil
 
 | Fact | Where | Written by | Kept |
 | --- | --- | --- | --- |
-| What each stage holds, when it changed, through which pull request | `state/` on `main`, its commits and their trailers | GORA, through its pull requests (L16) | as long as Git |
+| What each stage holds, when it changed, through which pull request | `state/` on the release repository's `main`, its commits and their trailers | GORA, through its pull requests (L16) | as long as Git |
 | A rejection and its reason | `rejections/` (ADR-026 section 7) | GORA | as long as Git |
 | A candidate, a final version, a platform state | tags (L10, L17) | GORA | as long as Git |
 | What changed in a version | the message of its version tag (section 4) | GORA | as long as Git |
@@ -85,21 +69,14 @@ its work, the better: what customers ask of it is security, privacy and reliabil
   A required check of an open GORA pull request that has expired is run again: GORA recreates
   its commit on the branch, with the same change, so the checks run on it; an approval stays,
   since it binds to the promotion (ADR-023 section 8).
-- **A view is computed, never stored.** The change log of a range, the Release BOM and
-  `gora history` are computed from the record each time and give the same result each time. Two
-  copies are written once and never read back by GORA: the message of a version tag, fixed with
-  the tag, and the body of a promotion pull request, which the host keeps with the pull request
-  (section 4).
-
-  *Amended 2026-10-11 (correction):* the message of an rc tag is read back in one part: it ends
-  with the trailer `Gora-candidate: <artifact> <version> <digest>`, the one part of the message
-  GORA reads to find which digest a candidate is. A registration asked again for a commit that
-  carries the artifact's rc tag compares the digest it is given with it (ADR-024 section 1),
-  and a promotion into the first stage starts from it. The trailer is an index, not a ground
-  for trust: once a project is connected only GORA's identity creates version tags (L10), and
-  whoever reads one checks the digest again, a promotion by its evidence (ADR-018 section 4).
-  GORA reads it only from the last line of the message, after a blank line, and only when it
-  names the artifact and the version the tag's name names. The change log is never read back.
+- **A view is computed, never stored.** The change log of a range, the Release BOM and `gora
+  history` are computed from the record each time and give the same result each time. Two copies are
+  written once: the message of a version tag, fixed with the tag, and the body of a promotion pull
+  request, which the host keeps with the pull request (section 4). GORA reads back one part of them
+  only: the last line of an rc tag's message, the trailer `Gora-candidate: <artifact> <version>
+  <digest>`, after a blank line and only when it names the artifact and the version the tag's name
+  names. It is an index, not a ground for trust: only GORA's identity creates version tags (L10),
+  and whoever reads one checks the digest again. The change log is never read back.
 - **Nothing in Git names a person** (ADR-023 section 6). Who asked and who approved stay in the
   host's record and the journal.
 
@@ -120,16 +97,16 @@ is itself a check with a pass or a fail.
     "timeVerified": "2026-10-09T12:04:00Z",
     "resourceUri": "oci://ghcr.io/acme/cally-api@sha256:<64 hex>",
     "policy": {
-      "uri": "git+https://github.com/acme/cally-release@<manifest commit>#stage-verification/qa/api/e2e",
+      "uri": "git+https://github.com/acme/cally-release@<setting commit>#stage-verification/staging/api/e2e",
       "digest": { "sha256": "<64 hex>" }
     },
     "verificationResult": "PASSED",
     "verifiedLevels": ["SLSA_BUILD_LEVEL_3"],
     "https://gora.tools/attestations/stage-verification/v1": {
-      "stage": "qa",
+      "stage": "staging",
       "artifact": "api",
       "version": "1.4.0-rc",
-      "manifestCommit": "<40 hex>",
+      "settingCommit": "<40 hex>",
       "verification": "e2e",
       "state": "success",
       "reporter": "app/e2e-runner",
@@ -139,16 +116,16 @@ is itself a check with a pass or a fail.
 }
 ```
 
-- **One result of one holding.** The holding is the stage's entry for the artifact as the
-  manifest commit that set it left it (ADR-024 section 3). The policy URI names that commit, and
-  its fragment names the check, `stage-verification/<stage>/<artifact>/<verification>`, so a
-  consumer that reads only the fields the specification defines tells this summary from the one
-  of the evidence check, whose URI has no fragment (ADR-026 section 15); the policy digest is that
-  of ADR-026 section 15 at that commit, the policy and the declaration that decided which
-  verifications apply and who reports them. The extension field, named by a URI as the
-  specification allows, repeats the holding and records the status GORA counted: its state, its
-  reporter and the time the host created it. A consumer that does not know the field ignores it.
-  `verifier.id` names the attester of section 7 that signed it.
+- **One result of one holding.** The holding is the stage's entry for the artifact as the commit
+  that set it left it (ADR-024 section 3). The policy URI names that commit, and its fragment names
+  the check, `stage-verification/<stage>/<artifact>/<verification>`, so a consumer that reads only
+  the fields the specification defines tells this summary from the one of the evidence check, whose
+  URI has no fragment (ADR-026 section 15); the policy digest is that of ADR-026 section 15 at that
+  commit, the policy and the declaration that decided which verifications apply and who reports
+  them. The extension field, named by a URI as the specification allows, repeats the holding and
+  records the status GORA counted: its state, its reporter and the time the host created it. A
+  consumer that does not know the field ignores it. `verifier.id` names the attester of section 7
+  that signed it.
 - **The result.** A status in a final state is attested: `success` as `PASSED`; `failure` or
   `error` as `FAILED`, with `verifiedLevels` `["FAILED"]`, as the specification asks. Otherwise
   `verifiedLevels` carries the build level the evidence check verified. A `pending` status is not
@@ -171,56 +148,26 @@ is itself a check with a pass or a fail.
 - **What could still be lost.** A status the host deletes before any run of GORA has seen it,
   which takes GORA not running at all for the whole retention period (90 days by default; a
   project may set it lower).
-- **Portable.** Where the registry serves OCI referrers (ADR-018, Consequences, names it an open
-  question for GHCR), a CD system or an admission controller can require a `PASSED` summary for
-  each verification of `staging` before a digest runs in `prod`, as it can require its
-  provenance. On GHCR, which does not serve the referrers API, GORA attaches its summaries
-  behind the referrers fallback tag `sha256-<digest>`, where cosign's bundles are, through
-  `actions/attest` in the attesting workflow (section 8; ADR-018 section 4).
-
-  *Amended 2026-11-27 (ADR-018, the note of 2026-11-27 under "Consequences"):* the open question
-  is answered for GHCR: it does not serve the referrers API, and cosign's bundles there are
-  behind the referrers fallback tag. Where GORA attaches its summaries on GHCR is decided when
-  that write is built (ADR-006, the Registry Adapter).
+- **Portable.** A CD system or an admission controller can require a `PASSED` summary for each
+  verification of `staging` before a digest runs in `prod`, as it can require its provenance. Where
+  the registry serves OCI referrers they are attached as referrers; on GHCR, which does not, behind
+  the referrers fallback tag `sha256-<digest>`, where cosign's bundles are, through `actions/attest`
+  in the attesting workflow (section 8).
 - **Kept.** The registry keeps the attestations of every digest a stage holds or may roll back
   to, as it keeps the digest (a condition of connecting).
 
 ### 3. The audit journal is a stream where nobody runs a command
 
-- **A process that runs without a person writes its journal to standard error**, one JSON event
-  per line, in the format ADR-017 decided: the release repository's pipeline and GORA's server.
-  `GORA_AUDIT_LOG=-` selects the stream; GORA's server always uses it, and the reference workflow
-  of the release repository sets it. The platform that runs the process keeps the stream, as it
-  keeps every service's logs: the pipeline's run log, or the log store of the cluster. GORA does
-  not write a log store of its own.
-- **Standard error, not standard output.** Standard output carries a command's result
-  (`--output json`), which a pipeline parses; an event mixed into it would break the parse. Every
-  platform keeps standard error as it keeps standard output.
-- **What changes for a stream.** `-` is file descriptor 2, written as it is: no path is resolved,
-  no file is created, and there is no regular-file check, no `fsync` and no check of a last
-  byte, which a stream does not have. Each event is one `write`, under one lock in the process.
-  Another writer of the same stream, a web server's log or a traceback, can still land between
-  the parts of a write longer than the pipe's atomic size; a reader keeps only the lines that
-  parse as events, as ADR-017 already asks of a reader.
-
-  *Amended 2026-10-20 (ADR-017, correction):* each event starts with a newline, in the same write:
-  the stream's tail is never known, and another writer's unterminated text would merge the
-  next event into a line no reader keeps (ADR-017 rule 2, before every event). A write that
-  lands fewer bytes than the newline and the event is a failure, as one that raises is, and
-  breaks the stream for the rest of the command (ADR-017 rule 1).
-- **The rest of ADR-017's failure policy applies.** The stream is checked before any mutation; a
-  write that fails after a mutation completes the operation and exits 3. The events that missed
-  it would be printed on standard error, which is the stream itself: when that is broken, nothing
-  more can be said, and the exit code is the record.
-
-  *Amended 2026-10-20:* the check is that standard error is open, for writing, blocking, and not the
-  null device, each refused with exit 1 before any mutation. The null device is refused, as it
-  is for the file (ADR-017); a sink that swallows events behind a pipe cannot be seen, and is
-  the platform's to keep. A non-blocking standard error is refused, since an event would fail
-  under backpressure instead of waiting, and GORA cannot clear the flag of a description it
-  shares with its parent; the refusal names the way around it, a file (`2>`) or a pipe
-  (`| cat`). **Falsifier:** the day a supported platform hands GORA a non-blocking standard
-  error, this refusal becomes a wait (ADR amendment).
+- **A process that runs without a person writes its journal to the stream of ADR-017**, standard
+  error (`GORA_AUDIT_LOG=-`): the release repository's pipeline and GORA's server. The platform that
+  runs the process keeps it, as it keeps every service's logs; GORA writes no log store of its own.
+- **Standard error, not standard output.** Standard output carries a command's result (`--output
+  json`), which a pipeline parses; an event mixed into it would break the parse.
+- **The stream is checked before any mutation:** standard error is open, for writing, blocking, and
+  not the null device; each is refused with exit 1. A non-blocking standard error is refused, since
+  an event would fail under backpressure, and the refusal names the way around it, a file (`2>`) or
+  a pipe (`| cat`). **Falsifier:** the day a supported platform hands GORA a non-blocking standard
+  error, this refusal becomes a wait.
 - **A person's command keeps the file.** `gora` run by hand writes the file of ADR-017, so the
   file is still appended to only by a person, and "No rotation" holds as decided. Its falsifier
   stands: the day anything automatic appends to the file.
@@ -252,17 +199,13 @@ is itself a check with a pass or a fail.
   entered it, and for the first final version from the first candidate, inclusive. So after a
   rollback, the next final version lists everything that `prod` did not run. Tags never move
   (L10), so the text is fixed with the version it describes.
-
-  *Amended 2026-10-11 (correction):* the rc tag's message is, each part after a blank line:
-  `<artifact> <version>`; `Image: <image>@<digest>` and `Policy digest: <policy digest>`; the
-  change log; and the trailer of section 1, its last line. The groups are named
-  `Breaking changes:`, `Features:`, `Fixes:` and `Other changes:`, the last holding every
-  other type; a group with no commit is left out, and a breaking change is listed only among
-  the breaking changes. A line is `- <description> (<scope>) <12 hexadecimal digits>`, the
-  scope only when there is one; a NUL or a lone surrogate, which no message of a tag can hold,
-  is written as U+FFFD. GORA writes the message byte by byte: no line begins with `#` or ends
-  with white space, and no blank line follows another, so git's cleanup of a message changes
-  nothing.
+- **The rc tag's message**, each part after a blank line: `<artifact> <version>`; `Image:
+  <image>@<digest>` and `Policy digest: <policy digest>`; the change log; and the trailer of section
+  1, its last line. The groups are named `Breaking changes:`, `Features:`, `Fixes:` and `Other
+  changes:`; a group with no commit is left out, and a breaking change is listed only among the
+  breaking changes. A NUL or a lone surrogate, which no tag message can hold, is written as U+FFFD.
+  GORA writes the message byte by byte: no line begins with `#` or ends with white space, and no
+  blank line follows another, so git's cleanup of a message changes nothing.
 - **Shown where a person decides.** The body of a promotion pull request carries, above its
   trailers (ADR-023 section 6), the change log from the version the stage holds to the version it
   promotes, or from the first candidate when the stage holds nothing yet; a rollback's body lists
@@ -302,15 +245,9 @@ is itself a check with a pass or a fail.
 
 ### 6. What GORA checks of an SBOM
 
-- **Its form, not its content.** At registration and at every promotion (ADR-018 section 4) GORA
-  checks, for every platform manifest of a candidate, that an SBOM attestation exists, signed by
-  one of the artifact's builders, whose subject is that manifest's digest, whose `bomFormat` is
-  `CycloneDX`, JSON, and whose `specVersion` is at least the policy's floor (ADR-026 section 4).
-  It reads no other field, so a CycloneDX version newer than the running GORA knows passes, and a
-  rollback of GORA never refuses a digest for its SBOM's version.
-- **Its content is the project's**, as what a migration does is (ADR-025): GORA does not judge
-  its components or its completeness. GORA's own release workflow keeps the commitment ADR-018
-  section 2 made for its SBOM.
+Its form, never its content (ADR-018 section 2). A CycloneDX version newer than the running GORA
+knows passes, so a rollback of GORA never refuses a digest for its SBOM's version. Its content is
+the project's, as what a migration does is (ADR-025).
 
 ### 7. Signers: an identity or a key, from any tool, on any plan
 
@@ -325,12 +262,8 @@ signer the policy names, never the tool or the service that made a signature.
   - **a public key:** `publicKey`, in PEM. A signature by a key needs no certificate and no
     transparency log; GORA verifies it with the key alone.
 
-  *Amended 2026-10-09 (ADR-026 sections 3 and 4, from building the models):* in schema
-  `gora.tools/v1alpha1` an identity is an `https` URI, a workload's (a reusable workflow, a CI
-  pipeline), as ADR-003's grammar states; an email address, a person's or a service account's,
-  and other URI schemes (`spiffe://`) are refused, and a later schema version admits one when a
-  project needs it. A key is an uncompressed P-256 point or an Ed25519 key not of small order.
-  The policy refuses a signer named both as a builder and as an attester.
+  The forms of an identity and a key are ADR-026's (section 3); no signer is both a builder and an
+  attester.
 
   ```yaml
   builders:
@@ -345,11 +278,11 @@ signer the policy names, never the tool or the service that made a signature.
         -----END PUBLIC KEY-----
   ```
 
-- *Amended 2026-10-10:* **A CI identity is bound to its repository.** A Sigstore identity of a
-  CI workload names the workflow that signed, not the repository whose run signed: on GitHub
-  Actions a reusable workflow in a public repository can be called from any repository, and the
-  certificate of that run names the workflow all the same. So GORA also checks fields Fulcio
-  records in the certificate of a CI run:
+- **A CI identity is bound to its repository.** A Sigstore identity of a CI workload names the
+  workflow that signed, not the repository whose run signed: on GitHub Actions a reusable workflow
+  in a public repository can be called from any repository, and the certificate of that run names
+  the workflow all the same. So GORA also checks fields Fulcio records in the certificate of a CI
+  run:
   - the source repository, by the host's immutable identifier (`1.3.6.1.4.1.57264.1.15`;
     GitHub's `repository_id`, GitLab's `project_id`), against the identifier GORA reads from the
     host for the repository the signer's role names: a builder's, the artifact's source
@@ -364,9 +297,7 @@ signer the policy names, never the tool or the service that made a signature.
   with one of them empty, or with them in another form, is refused, and such a signer signs with
   a key. The policy names none of them: they follow from what the signer signs for.
 
-  *Amended 2026-10-19 (ADR-018 section 3):* a builder's provenance must also agree with two more
-  fields of its certificate: the workflow that ran (`1.3.6.1.4.1.57264.1.18`) and the runner
-  environment (`.11`); a certificate without them, or with them empty, is refused for it.
+  A builder's provenance also agrees with the certificate's `.18` and `.11` (ADR-018 section 3).
 - **Why both.** A Sigstore identity needs no key to keep, but its signature enters the
   instance's public log with the signer's identity, and so a private repository's name, unless
   the plan offers GitHub's instance. A key keeps everything private and needs no service to sign
@@ -378,130 +309,50 @@ signer the policy names, never the tool or the service that made a signature.
   access trusts only that workflow's identity; on GORA's server, the server alone. No reporter's
   job and no other workflow reaches it, since whoever holds it can sign a result for any
   verification. A key in a KMS is named the same way, by its public key.
-- *Amended 2026-10-10:* **Where an attester's identity is issued.** On GitHub Actions an
-  attester that is a Sigstore identity is a reusable workflow at `main`, called from the
-  release repository; every job of it runs in an environment of its own whose deployment
-  branches are `main` only, and runs a GORA image by digest (for GORA itself, the version
-  `prod` holds, ADR-024 section 9), never code from its caller's checkout. It attests only
-  results it reads from the host itself (section 2), never one its caller hands it. No
-  reporter's job and no other workflow calls it. A run in another repository may be issued the
-  same identity; the check above refuses whatever it signs.
-- **A key signs without a log.** GORA's tools sign with a key without uploading to a
-  transparency log (cosign: `--tlog-upload=false`; verified with `--insecure-ignore-tlog`), since
-  cosign uploads key signatures too by default. The key alone verifies the signature.
-
-  *Amended 2026-10-16 (correction):* cosign deprecates `--tlog-upload` from 3.0.3
-  (sigstore/cosign#4458). From then on a key signs without a log through a signing
-  configuration that names no transparency log (`cosign signing-config create`, then
+- **Where an attester's identity is issued.** On GitHub Actions an attester that is a Sigstore
+  identity is a reusable workflow at `main`, called from the release repository; every job of it
+  runs in an environment of its own whose deployment branches are `main` only, and runs a GORA image
+  by digest (for GORA, the pipeline image of ADR-011), never code from its caller's checkout. It
+  attests only results it reads from the host itself (section 2), never one its caller hands it. No
+  reporter's job and no other workflow calls it. A run in another repository may be issued the same
+  identity; the check above refuses whatever it signs.
+- **A key signs without a log.** GORA's tools sign with a key without uploading to a transparency
+  log (cosign: `--tlog-upload=false`; verified with `--insecure-ignore-tlog`), since cosign uploads
+  key signatures too by default. The key alone verifies the signature. Cosign deprecates
+  `--tlog-upload` from 3.0.3 (sigstore/cosign#4458). From then on a key signs without a log through
+  a signing configuration that names no transparency log (`cosign signing-config create`, then
   `--signing-config`); `--tlog-upload=false` remains the form on cosign 2.x.
 - **Time is the signer's claim.** A record counts only when its `createdAt` is not after its
   `timeVerified`, and its `timeVerified` is not after the time GORA reads it, with five minutes of
   allowed skew. A key signer's records are trusted as far as its key: removing the attester
   revokes them, under the rule of switching below.
-- **A key builder and the build level.** SLSA Build L3 rests on a signing identity that the build
-  steps cannot reach (ADR-018 section 2).
-
-  *Amended 2026-10-19 (ADR-018 section 2):* a builder that is a key gives `SLSA_BUILD_LEVEL_2`,
-  always. GORA cannot see who can reach a key, a KMS key's access policy included, and
-  records no level it has not checked: the sentence that gave a key reachable by the
-  reusable workflow's job alone Build L3, held by review alone, is removed.
+- **A key builder** gives `SLSA_BUILD_LEVEL_2`, always (ADR-018 section 2).
 - **Switching a signer.** The new one is added, then the old one removed: a builder as ADR-026
   section 5 says, an attester when no holding a stage holds or may roll back to depends on the
   old one's attestations alone; GORA's required status refuses that removal otherwise and lists
   the holdings (ADR-026 section 13).
-- **Any tool.** Provenance is SLSA provenance v1 as an in-toto statement, made from a reusable
-  workflow whose identity the steps it runs cannot reach (ADR-018 section 2), by any tool that
-  writes it: `cosign attest`, or GitHub's `actions/attest`, which a private repository can use
-  only on Enterprise Cloud. GORA checks the statement, its predicate and its signer.
-
-  *Amended 2026-10-19 (ADR-018 sections 2 and 3):* the statement has one form, `workflow/v1`,
-  whatever tool writes it, and "made from a reusable workflow" is a condition of Build L3,
-  not of acceptance.
-
-  *Amended 2026-11-26 (ADR-018 section 3):* the statement is in-toto v1 or v0.1: `_type` is
-  exactly `https://in-toto.io/Statement/v1` or exactly `https://in-toto.io/Statement/v0.1`.
-  `cosign attest`, one of the tools above, writes v0.1: cosign v3.1.5 did so on 2026-11-26
-  (`cosign attest --type slsaprovenance1` and `attest-blob`, offline, with a throwaway key),
-  and in its source (a checkout at v3.1.4-55) every path of
-  `pkg/cosign/attestation/attestation.go` builds `in_toto.StatementInTotoV01`; `--statement`,
-  the only way to hand cosign a statement of its own, is read by `attest-blob` alone, and the
-  route that follows it, `cosign attach bundle`, is deprecated and removed in v4.0.0. GORA
-  verifies the evidence whichever tool made it (ADR-011), so the form follows that tool. The
-  statements GORA writes itself (section 2) stay v1. Not built: no statement cosign wrote is a
-  fixture yet, the first being GORA's own build, so until then the real v1 fixture with its
-  `_type` changed holds the acceptance of v0.1; and the SBOM's statement is cosign's too, v0.1,
-  whose form is not checked yet (section 6) and reads the same two values of `_type` when its
-  check is built.
-
-  *Amended 2026-11-27 (ADR-018 section 3):* a statement cosign wrote is a fixture now: the
-  provenance of GORA's own first live build, `tests/fixtures/provenance/gora.sigstore.json`,
-  in-toto Statement v0.1, which GORA's form and binding accept at Build L3. It holds the
-  acceptance of v0.1 on a real statement; the SBOM's statement is still not checked.
+- **Any tool.** Provenance and SBOMs are standard in-toto statements, by any tool that writes them:
+  `cosign attest`, or GitHub's `actions/attest`, which a private repository can use only on
+  Enterprise Cloud. Their form is ADR-018's (section 3). The statements GORA writes itself (section
+  2) are in-toto v1.
 - **What GORA asks of a host's plan.** Only the conditions of connecting (release-model section
   9). On GitHub, a private repository has the rulesets, required checks and protected tags they
   need from GitHub Team; no Enterprise Cloud feature is a condition.
 
 ### 8. GORA's own release repository
 
-GORA's own pipeline sets `GORA_AUDIT_LOG=-`. Its attester is a key in an environment of its own for
-`main`, used only by the job of its reusable attesting workflow, and it signs without a log, so its
-summaries reach no public log. `build.yml`, a reusable workflow, signs the candidate keyless with
-`cosign` and attests its provenance and a CycloneDX SBOM as ADR-018 section 2 asks (release-model
-section 13); its plan does not offer GitHub's instance to a private repository. It keeps its
-repository's retention as it is: no decision of GORA rests on it. Its first state file, the first
-promotion into `dev`, of the newest eligible candidate (ADR-026 section 16), is the first holding
-it attests; candidates registered before `attest.yml` carry no verification summary and are never
-eligible.
+GORA's release repository, `gora-release`, is public. Its pipeline sets `GORA_AUDIT_LOG=-`; its run
+log is public, kept at most 90 days, and names the code-host accounts that asked (section 3). Its
+attester is a Sigstore identity on the public instance: the reusable attesting workflow at `main` of
+`gora-release`, issued as section 7 says and bound to that repository at `refs/heads/main`; there is
+no key to keep, and its summaries enter the public log. Its builder is `build.yml` of `gora` at
+`main` (ADR-011). Its first holding is the first promotion into `dev` (ADR-026 section 16);
+candidates registered before carry no summary bound to `gora-release` and are never eligible.
 
-*Amended 2026-10-10:* the repository is public since 2026-10-10, so a keyless signature names
-nothing private. GORA's attester is a Sigstore identity on the public instance rather than a
-key: the issuer `https://token.actions.githubusercontent.com` and the identity of its reusable
-attesting workflow at `main`,
-`https://github.com/gora-tools/gora/.github/workflows/attest.yml@refs/heads/main`, a workflow
-that `candidate.yml` calls (release-model section 13), issued as section 7 says and bound to the
-repository `gora-tools/gora` at `refs/heads/main`. There is no key to keep, and its summaries enter the public log. Its builder
-will be the same kind of identity, its reusable release workflow at `main` (ADR-018 section 3).
-"Its plan does not offer GitHub's instance to a private repository" no longer applies; its
-signatures are on the public instance. Its journal, the run log (`GORA_AUDIT_LOG=-`), is public
-and kept as long as the repository's retention allows, at most 90 days for a public repository
-(section 3); it names the code-host accounts that asked.
+### 9. Invariants
 
-### 9. Invariants and their enforcement
-
-Per ADR-016 rule 6. All are planned, but for what a row says is built.
-
-| Invariant | Enforced by | Class |
-| --- | --- | --- |
-| Every counted result in a final state has an attestation; a newer one adds one | the stage loop | `runtime-check`, `test` |
-| Only a run with GORA's write identity attests; a read or a dry run writes nothing | the stage loop | `test` |
-| An attestation counts only when signed by a named attester and bound to the holding's digest, stage, artifact, setting commit and policy digest | attestation verification; built for the summary of the evidence check, which counts only when signed by the policy's attester and naming the digest, the policy digest and the level the check computes (`attestations.summary_problems`, `gora summary`) | `runtime-check`, `test` |
-| For each verification, the union of its counted results decides: red over green over neither | the eligibility computation | `test` |
-| A signer is a Sigstore identity with its instance, or a public key; a key signature needs no log | signature verification | `runtime-check`, `test` |
-| A record's times are within the bounds of section 7 | attestation verification; built in part for the summary of the evidence check: its `timeVerified` not more than five minutes after the reading (`attestations.summary_problems`) | `runtime-check`, `test` |
-| An attester's key is reachable only by the attesting job | the reference workflow; review | `review-only` |
-| A CI identity counts only from a certificate whose source repository identifier, source ref and, for a builder, source commit are the ones its role requires | signature verification | `runtime-check`, `test` |
-| An attester's identity is issued only to the attesting workflow's jobs in the release repository at `main` | the reference workflow `.github/workflows/attest.yml`, whose one job runs in the environment `gora-attest`, from `main`, and runs no code of its caller's checkout, held by `tests/unit/test_attest_workflow.py`; review | `test`, `review-only` |
-| No signer is both a builder and an attester | the policy model (ADR-026 section 4) | `runtime-check`, `test` |
-| An attester is removed only when no holding a stage holds or may roll back to depends on it alone | GORA's required status | `runtime-check` |
-| An expired required check of an open GORA pull request runs again | the stage loop | `runtime-check`, `test` |
-| A process without a person writes its journal to the stream; a person's command to the file | the sink | `test` |
-| The change log of a range is the commits that compute the version, in the stated form and order | the change log computation | `test` |
-| A version tag's message carries its change log, written once; no change log enters `main` | registration, final tagging, the merge message | `runtime-check`, `test` |
-| An rc tag's message ends with its trailer, read back only when it agrees with the tag's name; whoever reads it checks the digest again | registration, the stage loop | `runtime-check`, `test` |
-| The same stage at the same commit gives the same Release BOM bytes | the BOM computation | `test` |
-| An SBOM's form is checked, never its content | the evidence check | `runtime-check`, `test` |
-
-*Amended 2026-10-10:* the rows on a CI identity's repository and on where an attester's
-identity is issued are added (section 7).
-
-*Amended 2026-10-11:* the row on an rc tag's trailer is added (section 1). The change log and
-the reading of the trailer exist (`gora.domain.release.changelog`,
-`gora.domain.release.tags`); no command uses them yet, so the rows stay planned.
-
-*Amended 2026-10-19:* the binding of a CI identity's certificate to its role exists in
-`gora.domain.evidence.certificate`, and a builder's provenance is also bound to the
-certificate's `.18` and `.11` (section 7); no signature is verified and no command uses it
-yet, so the row stays planned.
+The invariants of this record, each with its enforcement class, are stated in the law table of the
+map (release-model section 10).
 
 ## Why not otherwise
 
@@ -546,44 +397,7 @@ yet, so the row stays planned.
 
 ## Consequences
 
-**Laws.** No law changes. L24 is held for holdings older than the host's retention, through
-section 2, and its "verified" reads the attested results once the statuses are gone.
-
-Amendments, each recorded in the amended ADR:
-
-- **ADR-006:** the registry adapter also attaches GORA's signed verification summaries to a
-  digest: content of GORA's own, never an image or a tag.
-- **ADR-007:** each run of the loop reads Git, the code host and the registry.
-- **ADR-009:** step 2 of the plan of work (provenance from any tool; GORA's own uses `cosign`).
-- **ADR-011:** GORA's own provenance and SBOM are attested with `cosign`.
-- **ADR-017:** "The journal has a path" (`-` is the stream), "The sink" (the stream for a process
-  without a person, `GORA_AUDIT_LOG=-`, and what does not apply to a stream), "No rotation" (the
-  file stays a person's), Consequences (the stream needs no writable `HOME`).
-- **ADR-018:** section 2 (provenance from any tool; what GORA checks of an SBOM), section 3 (a
-  signer is a Sigstore identity or a public key), section 4 (a second kind of verification
-  summary, one per result of a stage's verifications, signed as an attester), section 5 (the
-  Release BOM is computed, CycloneDX, and its identity), section 7 and Consequences (who signs
-  GORA's summaries).
-- **ADR-019:** section 6 (the evidence a promotion counts is the statuses and GORA's attested
-  records of them).
-- **ADR-022:** section 5 (the change log is decided), section 6 (the rc tag's message carries
-  it), Consequences (the release record is this ADR's).
-- **ADR-023:** sections 2 and 4 (`gora changelog`, `gora bom`), section 6 (a promotion pull
-  request's body carries the change log; the squash commit's body is the trailers alone),
-  section 8 ("when the loop runs": Git, the code host and the registry; an expired required
-  check runs again), section 11 (what the model needs of a host, a plan and a registry),
-  Consequences (where a pipeline run's journal is kept).
-- **ADR-024:** section 2 (the final tag's message), section 3 (verified, from the union of the
-  counted results of a status and its attested records), section 7 (verified is no longer
-  computed from statuses alone).
-- **ADR-026:** sections 3 and 4 (the policy names its `attesters`; a builder or an attester is a
-  Sigstore identity or a public key, with their grammars), section 13 (GORA's required status
-  refuses the removal of an attester a holding depends on, and lists those holdings).
-
-In `docs/architecture/release-model.md`: the vocabulary (verified, policy), section 4
-(verifications, when the loop runs), section 9 (the registry keeps the attestations), section 11
-(`gora changelog`, `gora bom`) and section 13. In `docs/catalog/workflow-catalog.md`: each run
-reads Git, the code host and the registry.
+- No law changes. L24 holds for holdings older than the host's retention, through section 2.
 
 ## Sources
 
@@ -622,76 +436,3 @@ reads Git, the code host and the registry.
   https://github.com/sigstore/fulcio/blob/main/config/identity/config.yaml
 - GitHub, GitHub-hosted runners reference (arm64 vCPUs, public and private repositories):
   https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-
-## Amendments
-
-### 2026-10-09 — a signer's identity in `gora.tools/v1alpha1`
-
-Building the models of ADR-026 fixed the forms of section 7's signers in the first schema
-version: an identity is an `https` URI, a key an uncompressed P-256 point or an Ed25519 key not of
-small order; the policy refuses a signer that is both a builder and an attester, a row of section
-9.
-
-### 2026-10-10 — a CI identity is bound to its repository; GORA's attester is keyless
-
-A Sigstore identity of a CI workload names the workflow, which any repository may call when it
-is public; section 7 now binds it, through fields of the certificate, to the repository (by
-its immutable identifier) and the ref its role requires, and a builder's to the commit it built,
-and states where an attester's identity is issued; section 9 gains the two rows. GORA's
-repository became public on 2026-10-10, and section 8 makes its attester a Sigstore identity on
-the public instance instead of a key that signs without a log. Corrected with it: ADR-018
-(section 3 and Consequences), ADR-023 (section 3), ADR-026 sections 4 and 5, ADR-011 and
-ADR-009 (the reason for `cosign`), ADR-021 (arm64 runners) and release-model (L5's enforcement,
-section 13's merge queue). The Context and "Why not otherwise" stand: they give the reasons a
-project with a private repository has for a key.
-
-### 2026-10-11 — an rc tag's trailer is read back
-
-Building the rc tag's message (M3 step 2) showed that GORA read nothing in Git to find which
-digest a candidate is, which registration needs when it is asked again for a commit that
-carries the artifact's rc tag (ADR-024 section 1): the message named the digest, and section 1
-said the message is never read back. The message of an rc tag now ends with the trailer
-`Gora-candidate`, which GORA reads, an index and not a ground for trust. Section 4 states the
-message's form, and section 9 gains the row. Corrected with it: ADR-022 section 6.
-
-### 2026-10-16 — a key signs without a log from cosign 3.0.3
-
-A correction: section 7 names `--tlog-upload=false`, which cosign deprecates from 3.0.3. A
-note in place names the form from that version on.
-
-### 2026-10-19 — one form of provenance; a key builder gives Build L2
-
-ADR-018 sections 2 and 3, amended (D5). Section 7: a key builder gives Build L2 always, and
-the sentence that gave a key reachable only by the reusable workflow's job Build L3 is
-removed, since GORA cannot check it; *Any tool* gains a note: the statement is `workflow/v1`
-whatever writes it, and a reusable workflow is a condition of Build L3, not of acceptance; a
-builder's provenance is also bound to its certificate's `.18` and `.11`. Section 9: the
-certificate's binding exists in `gora.domain.evidence`, and its row stays planned.
-
-### 2026-10-20 — the stream's newline before each event, and its check
-
-Building the stream (`gora.audit.sink`) showed two gaps in section 3. Another writer's
-unterminated text swallowed the next event, so each event starts with a newline, which is
-ADR-017 rule 2 before every event; corrected with it, ADR-017's note of 2026-10-09 on the
-torn-line rules. The check before any mutation is now stated: standard error open, for
-writing, blocking, and not the null device, with the falsifier of the non-blocking refusal.
-
-### 2026-11-26 — the statement is in-toto v1 or v0.1
-
-ADR-018 section 3, amended. Section 7, *Any tool*: the provenance statement is in-toto v1 or
-v0.1, as whole strings of `_type`, because `cosign attest` writes v0.1; the rest of the form and
-of the binding stands, and GORA's own statements (section 2) stay v1. No statement cosign wrote
-is a fixture yet; the SBOM's form (section 6) is read the same way when its check is built.
-
-### 2026-11-27 — a statement cosign wrote is a fixture
-
-Section 7, the note of 2026-11-26: its "Not built" sentence no longer holds for provenance. The
-first live build of `build.yml` (ADR-011, the entry of 2026-11-27) gave GORA's own provenance,
-in-toto Statement v0.1, committed as `tests/fixtures/provenance/gora.sigstore.json`; ADR-018
-section 3 has the same note. The SBOM's statement is still not checked.
-
-### 2026-11-27 — GHCR does not serve the referrers API
-
-Section 2, *Portable*: ADR-018's open question on GHCR's referrers is answered by measurement,
-GHCR does not serve the API and keeps bundles behind the fallback tag. Where GORA attaches its
-summaries there is decided with that write. The note in place says so.
