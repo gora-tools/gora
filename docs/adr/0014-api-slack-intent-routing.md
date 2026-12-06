@@ -48,8 +48,7 @@ Git.
 
 ### Server
 
-The server is deployed Kubernetes-first, as an OCI image and a Helm chart, with Git as its only
-release state. The core and its CLI need no server.
+The server's operating model and hardening are ADR-019's (section 5).
 
 ## Consequences
 
