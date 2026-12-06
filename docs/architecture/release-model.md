@@ -65,41 +65,41 @@ section 6). A solid arrow is a write, labelled with its writer; the dotted one i
 flowchart LR
   subgraph CR["code repository"]
     CI["CI on main"]
-    SC["source commit"]
+    SC["source<br/>commit"]
   end
   subgraph REG["registry"]
-    D[("digest: src-commit,<br/>X.Y.Z-rc, X.Y.Z,<br/>attestations")]
+    D[("digest<br/>src-commit<br/>X.Y.Z-rc<br/>X.Y.Z<br/>attestations")]
   end
   subgraph RR["release repository"]
-    P["GORA's pipeline: reconcile<br/>App's secret in a main-only environment"]
-    AT["GORA's attester"]
-    S[("state/, rejections/,<br/>tags prod/*")]
+    P["GORA's<br/>pipeline:<br/>reconcile;<br/>App's secret,<br/>main only"]
+    AT["GORA's<br/>attester"]
+    S[("state/<br/>rejections/<br/>tags prod/*")]
   end
-  H["people: owners"]
-  CDS["CD and test systems"]
+  H["people:<br/>owners"]
+  CDS["CD and<br/>test systems"]
   H -->|"people: pull requests"| CR
-  H -->|"people: policy, declarations, CODEOWNERS;<br/>reviews, requests"| RR
-  CI -->|"CI: digest, provenance, src-commit"| D
+  H -->|"people: policy,<br/>declarations,<br/>CODEOWNERS,<br/>reviews, requests"| RR
+  CI -->|"CI: digest,<br/>provenance,<br/>src-commit"| D
   P -->|"GORA: X.Y.Z-rc, X.Y.Z"| D
-  AT -->|"GORA's attester: summaries"| D
+  AT -->|"GORA's attester:<br/>summaries"| D
   P -->|"GORA's App: tags v*"| SC
-  P -->|"GORA: its PRs, its status, prod/*"| S
-  S -.->|"CD reads state/, deploys the digest"| CDS
-  CDS -->|"reporters: verification statuses"| S
+  P -->|"GORA: its PRs,<br/>its status,<br/>prod/*"| S
+  S -.->|"CD reads state/,<br/>deploys"| CDS
+  CDS -->|"reporters:<br/>statuses"| S
 ```
 
 The lifecycle of one change, from a branch to `prod`:
 
 ```mermaid
 flowchart LR
-  PR["pull request<br/>branch from main"] -->|"squash, tested as it lands"| M["commit on main"]
-  M --> B["CI builds once on main<br/>digest, provenance, src-commit"]
-  B --> V["GORA's pipeline finds the build,<br/>decides candidacy, verifies the evidence"]
-  V -->|"tag vX.Y.Z-rc<br/>on the source commit"| C(["candidate"])
+  PR["pull<br/>request"] -->|"squash, tested<br/>as it lands"| M["commit<br/>on main"]
+  M --> B["CI builds<br/>once: digest,<br/>provenance,<br/>src-commit"]
+  B --> V["GORA's<br/>pipeline finds<br/>the build,<br/>decides,<br/>verifies"]
+  V -->|"tag vX.Y.Z-rc<br/>on the source<br/>commit"| C(["candidate"])
   C -->|"gate: auto"| DEV["dev"]
   DEV -->|"gate: approval"| STG["staging"]
-  STG ==>|"gate: approval<br/>final version X.Y.Z, same digest"| PROD["prod"]
-  PROD -.->|"tag prod/YYYY.MM.DD.N<br/>in the release repository"| S[("platform state")]
+  STG ==>|"gate: approval<br/>final X.Y.Z,<br/>same digest"| PROD["prod"]
+  PROD -.->|"tag prod/<br/>YYYY.MM.DD.N<br/>in the release<br/>repository"| S[("platform<br/>state")]
 ```
 
 1. A developer branches from `main` and works on a short-lived branch, a feature, a fix or a
