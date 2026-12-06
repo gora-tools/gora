@@ -235,7 +235,7 @@ remove it in two pull requests, people's and then GORA's.
   second configuration.
 - **`GITHUB_TOKEN` or a personal access token.** See section 14.
 - **Deleting stale branches automatically.** It destroys unmerged work that is not GORA's.
-- **`git revert` of the manifest as rollback.** See section 10.
+- **`git revert` of the state as rollback.** See section 10.
 
 ## Consequences
 
@@ -258,7 +258,6 @@ remove it in two pull requests, people's and then GORA's.
 - `actions/create-github-app-token`: https://github.com/actions/create-github-app-token
 - Kargo, Freight: https://docs.kargo.io/user-guide/how-to-guides/working-with-freight
 - J. Humble, D. Farley, *Continuous Delivery* (2010), chapter 5, the deployment pipeline.
-- M. Fowler, Parallel Change (expand and contract): https://martinfowler.com/bliki/ParallelChange.html
 - Go modules, version tags of a module in a subdirectory: https://go.dev/ref/mod#vcs-version
 - OCI image annotations (`org.opencontainers.image.revision`):
   https://github.com/opencontainers/image-spec/blob/main/annotations.md
