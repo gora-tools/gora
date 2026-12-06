@@ -52,7 +52,6 @@ rejections/<artifact>/<X.Y.Z>.yaml   kind Rejection   GORA only, through its pul
   only Argo CD's Source Hydrator writes, Kargo's sources and builds. Google keeps configuration
   in source control under review and gates who may release by access control; here the review is
   the owners' decision and the access control is the policy.
-- **The manifest is the `state/` tree.** `release-manifest.yaml` is retired (section 16).
 - **A release file is never an input:** the release repository holds no code (ADR-019).
 - **Nothing else is a release file.** What a CD system renders from the state is its own output,
   never a source of truth. On another code host, that host's own code-owner file takes the place
@@ -108,7 +107,7 @@ writtenBy: 0.3.0           # in a StageState and a Rejection only: the GORA vers
   `artifacts/api/artifact.yaml`; the `StageState` of `api` in `staging` is `state/staging/api.yaml`;
   the `Rejection` of `api` version `1.1.0` is `rejections/api/1.1.0.yaml`. A file whose path and
   content disagree is refused, and so is any other file under `artifacts/`, `state/` or
-  `rejections/`, beyond the files of a retiring artifact or a removed stage and the rejections of a
+  `rejections/`, beyond the files of a retiring artifact and the rejections of a
   retired artifact (section 14). A release file is a regular file of its commit (git mode `100644`).
   In a checkout, which is what a CD system reads, a symbolic link would give the path another file's
   content; an executable bit means nothing for a release file; a gitlink is another repository. Each
@@ -148,7 +147,7 @@ spec:
     - name: staging
       gate: approval
       approvers: { team/qa: 1 }
-      verify: [deploy, smoke]
+      verify: [deploy, e2e]
     - name: prod
       gate: approval
       approvers: { team/release-owners: 1 }
@@ -497,7 +496,7 @@ writtenBy: 0.3.0
   converted to it; the owners commit it in a pull request (L25).
 - **GORA migrates its files.** `gora migrate` (with `--dry-run`; API `POST
   /v1/projects/{p}/state:migrate`) rewrites every state and rejection file not in the policy's
-  schema version, newer or older, the files of a retiring artifact or a removed stage included, in
+  schema version, newer or older, the files of a retiring artifact included, in
   one pull request from `gora/migrate`, asked for by a person in `requests.migrate`. The request is
   the decision, and the pull request merges once the other required checks pass (L15). With nothing
   to convert, it opens nothing and says so.
