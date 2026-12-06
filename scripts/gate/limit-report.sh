@@ -9,7 +9,7 @@
 # One implementation for bounded.sh and run-container.sh, run by them and never sourced.
 #
 # check   refuses a call that names no limit, or a limit that is not a whole number of
-#         seconds above zero (exit 64): NAME is a Makefile variable such as VERIFY_TIMEOUT,
+#         seconds above zero (exit 64): NAME is a Makefile variable such as CHECK_TIMEOUT,
 #         upper case, the limit's variable.
 # sample  prints "LOAD CPUS" for the machine this runs on, to be taken when a run starts:
 #         the 1-minute load average from the first field of /proc/loadavg (Linux), else from
@@ -125,7 +125,7 @@ case $command in
     if [ $# -ne 2 ]; then usage; fi
     case $1 in
       '' | [!A-Z]* | *[!A-Z0-9_]*)
-        echo "limit-report.sh: a bounded run names its limit, a Makefile variable such as VERIFY_TIMEOUT: '$1'" >&2
+        echo "limit-report.sh: a bounded run names its limit, a Makefile variable such as CHECK_TIMEOUT: '$1'" >&2
         exit 64
         ;;
     esac

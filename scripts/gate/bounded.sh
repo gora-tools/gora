@@ -3,7 +3,7 @@
 #
 #   bounded.sh NAME SECONDS COMMAND...
 #
-# NAME is the limit's Makefile variable (VERIFY_TIMEOUT); a call without one is refused
+# NAME is the limit's Makefile variable (CHECK_TIMEOUT); a call without one is refused
 # (exit 64). The Makefile passes both from one macro.
 #
 # The limit is GNU timeout(1): `timeout` on Linux, `gtimeout` on macOS (Homebrew coreutils).
