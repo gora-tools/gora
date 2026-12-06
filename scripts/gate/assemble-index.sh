@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Assemble one OCI image index from the per-platform images the build jobs pushed by digest,
 # tag it, and prove what it holds (ADR-021 section 1). Gate-defining file (ADR-0016 rule 7).
-# The same script assembles every pull request's rehearsal (CI, a registry on the runner)
-# and every release candidate (GHCR).
+# The same script assembles the rehearsal of every pull request that changes code (CI, a
+# registry on the runner) and every release candidate (GHCR).
 #
 #   assemble-index.sh IMAGE TAG REVISION RECORD...
 #

@@ -4,8 +4,15 @@ name: CI
 # section 4): the source checks run once; the behaviour checks and the release image run on
 # native linux/amd64 and linux/arm64 runners. The checks are Makefile targets (TESTING
 # rule 1). The image is built by the action the release workflow builds a candidate with,
-# and assembled into one index the same way, so every pull request rehearses the release
-# path; nothing is pushed to GHCR from here.
+# and assembled into one index the same way, so every pull request that changes code
+# rehearses the release path; nothing is pushed to GHCR from here.
+#
+# A change whose every path is a document (the list in scripts/gate/scope.sh) inherits the
+# checks of its base (ADR-0028): the job `scope` says so, `check` and `assemble` are skipped
+# and report success, and the matrix jobs run and skip their steps, so that each reports under
+# its expanded name. No path filter: a workflow it skips never reports to a required check.
+# `!cancelled()` and never `always()`, which would also run a job after a failed job it needs.
+# A failed `scope` has no output, and every condition then runs the job.
 #
 # Every input is pinned: actions by commit, runners by name, images by digest; uv and
 # Python are the exact versions of the release image, both declared in its Dockerfile
@@ -25,8 +32,47 @@ env:
   UV_LOCKED: "1"
 
 jobs:
+  # What the change touches (ADR-0028): `code=false` when every changed path is a document.
+  # The diff is the merge commit the run checks out against its first parent, the base it
+  # merges into, on a pull request; the commit before against the commit pushed, on a push.
+  # No pipe: the paths go to a file, so that no exit status is lost.
+  scope:
+    name: scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify the change
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          else
+            base=$BEFORE
+          fi
+          if [ "$base" = 0000000000000000000000000000000000000000 ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only --no-renames "$base" HEAD > "$RUNNER_TEMP/paths"; then
+            scripts/gate/scope.sh < "$RUNNER_TEMP/paths" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
     name: check
+    needs: [scope]
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -64,10 +110,18 @@ jobs:
             platform: linux/amd64
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
+    needs: [scope]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 48
     steps:
+      - name: Say the behaviour checks are inherited
+        if: needs.scope.outputs.code == 'false'
+        run: |
+          echo "documents only: the behaviour checks are inherited (ADR-0028)"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.code != 'false'
         with:
           persist-credentials: false
 
@@ -76,10 +130,12 @@ jobs:
       # step, where the default shell ends the pipe with tee's 0 and the outputs stay empty.
       - name: Read the exact uv and Python
         id: versions
+        if: needs.scope.outputs.code != 'false'
         shell: bash
         run: scripts/gate/versions.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Install uv, and select that Python
+        if: needs.scope.outputs.code != 'false'
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ steps.versions.outputs.uv }}
@@ -88,9 +144,11 @@ jobs:
 
       # sync (--locked, the test group only), pytest: no cache provider.
       - name: Behaviour checks
+        if: needs.scope.outputs.code != 'false'
         run: make behaviour
 
       - name: Check the suite ran on the release image's Python
+        if: needs.scope.outputs.code != 'false'
         env:
           WANT: ${{ steps.versions.outputs.python }}
         run: |
@@ -110,19 +168,29 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
             slug: linux-arm64
+    needs: [scope]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 31
     steps:
+      - name: Say the image is inherited
+        if: needs.scope.outputs.code == 'false'
+        run: |
+          echo "documents only: the image is inherited (ADR-0028)"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.code != 'false'
         with:
           persist-credentials: false
 
       - name: Start a registry on this runner
+        if: needs.scope.outputs.code != 'false'
         run: scripts/gate/registry.sh
 
       # The action's OCI layout of the pushed image goes on to the assemble job.
       - name: Build, push by digest, smoke, scan
         id: build
+        if: needs.scope.outputs.code != 'false'
         uses: ./.github/actions/build-image
         with:
           image: localhost:5000/gora
@@ -131,6 +199,7 @@ jobs:
           layout: ${{ runner.temp }}/image/layout
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.scope.outputs.code != 'false'
         with:
           name: image-${{ matrix.slug }}
           path: ${{ runner.temp }}/image
@@ -139,7 +208,8 @@ jobs:
 
   assemble:
     name: assemble
-    needs: image
+    needs: [scope, image]
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

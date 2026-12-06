@@ -9,8 +9,8 @@ name: Build
 #
 # What a run makes, from the commit it ran for, which is github.sha and nothing else (no ref is an
 # input, and the checkout names none): each platform image on its native runner, pushed by digest
-# without a tag, smoked and scanned by the action that every pull request rehearses
-# (.github/actions/build-image); a signature on each platform manifest; provenance for each
+# without a tag, smoked and scanned by the action that every pull request that changes code
+# rehearses (.github/actions/build-image); a signature on each platform manifest; provenance for each
 # platform manifest, from its build job; one CycloneDX SBOM for each platform manifest, attested;
 # then the index, assembled once, with a signature and provenance of its own, from the job that
 # assembles it. No registry tag names a version: the index carries one tag, a name of this run that
