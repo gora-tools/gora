@@ -1,7 +1,6 @@
 # GitHub plans and the host half of GORA's contract
 
-Background, not a decision (CLAUDE.md, "Documents"): what the code host offers on each plan
-and visibility, measured against the laws and decisions that need it. Read on 2026-10-24 from
+Background, not a decision: what the code host offers on each plan and visibility, measured against the laws and decisions that need it. Read on 2026-10-24 from
 GitHub's documentation for github.com; the sources are at the end. A plan's offer changes;
 this file carries the date it was read and is re-read before a decision leans on it.
 

@@ -8,9 +8,9 @@ run it: [README.md](README.md). These rules bind cowork and every agent in this 
 ## The release model
 
 `docs/architecture/release-model.md` is the map every change is checked against: what exists
-now, its laws (section 10) and what is built (section 13). It is not imported, because of its
-size; `.claude/rules/release-model.md` has an agent read it in full before a change to the files
-that rule names. The ADRs in `docs/adr/` hold the decisions behind it and why.
+now, its laws (section 10) and what is built and what is not (section 13). It is not imported,
+because of its size; `.claude/rules/release-model.md` has an agent read it in full before a
+change to the files that rule names. The ADRs in `docs/adr/` hold the decisions behind it and why.
 
 - **Stop and ask.** The model's rule for every change binds every agent, and extends to the
   ADRs: a contradiction stops the work and goes to the maintainer.

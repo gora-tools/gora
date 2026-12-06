@@ -4,7 +4,7 @@
 
 Canonical inventory of GORA workflows. Each entry defines purpose, trigger, classification, required adapters, and target phase.
 
-For execution model and classification rules, see [ADR-002](../adr/0002-architectural-principles.md).
+For the execution model, see [ADR-002](../adr/0002-architectural-principles.md).
 
 GORA has no workflow that writes to a cluster, to cloud infrastructure or to a pipeline: it
 promotes through pull requests on the release repository, CI builds and CD deploys (ADR-001,
@@ -89,7 +89,7 @@ not a wait inside GORA, so none needs a durable-execution engine (ADR-023 sectio
 ## Ideas
 
 - **ADR Sync / Project Intelligence**: turn the open tasks of ADRs into issues on the code
-  host. Not decided and not scheduled; the idea is kept in the backlog (`CLAUDE.md`, "Notes").
+  host. Not decided and not scheduled.
 
 ## MVP workflow set
 
@@ -98,5 +98,4 @@ not a wait inside GORA, so none needs a durable-execution engine (ADR-023 sectio
 3. Deployment Verification Workflow
 4. Incident Triage Workflow
 
-The MVP and its exit are in [ADR-009](../adr/0009-mvp-scope-and-exit.md); the order of work is
-in the backlog (`CLAUDE.md`, "Notes").
+The MVP and its exit are in [ADR-009](../adr/0009-mvp-scope-and-exit.md).
