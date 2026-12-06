@@ -4,7 +4,7 @@
 
 Canonical inventory of GORA workflows. Each entry defines purpose, trigger, classification, required adapters, and target phase.
 
-For execution model and classification rules, see [ADR-007](../adr/0007-workflow-execution-model.md).
+For execution model and classification rules, see [ADR-002](../adr/0002-architectural-principles.md).
 
 GORA has no workflow that writes to a cluster, to cloud infrastructure or to a pipeline: it
 promotes through pull requests on the release repository, CI builds and CD deploys (ADR-001,
@@ -19,7 +19,7 @@ The release workflows follow the release model
 ADR-024. All are synchronous and level-triggered: each run computes from Git, the code host and
 the registry (ADR-027 section 2), completes in seconds, and leaves its result as tags, pull
 requests, statuses and attestations. A wait for an approval is an open pull request on the host,
-not a wait inside GORA, so none needs a durable-execution engine (ADR-023 section 8, ADR-007).
+not a wait inside GORA, so none needs a durable-execution engine (ADR-023 section 8, ADR-002).
 
 ### Registration
 

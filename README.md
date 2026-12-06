@@ -150,38 +150,8 @@ pair that is blocked or in sync is an answer and exits `0`. Details:
 
 The release model, with its diagrams and laws, is mapped in
 [`docs/architecture/release-model.md`](docs/architecture/release-model.md). Architecture
-Decision Records are in [`docs/adr/`](docs/adr/); how one changes is in
-[`CLAUDE.md`](CLAUDE.md), under "Documents":
-
-| ADR | Decision | Status |
-| --- | --- | --- |
-| [0001](docs/adr/0001-vision-and-positioning.md) | Vision and positioning | Accepted, amended |
-| [0002](docs/adr/0002-architectural-principles.md) | Architectural principles | Accepted |
-| [0003](docs/adr/0003-release-contract-model.md) | Release contract model: the manifest, identifier grammar, schema v0.1 (retired) | Accepted, amended |
-| [0004](docs/adr/0004-promotion-and-rollback-model.md) | Promotion and rollback model | Accepted, amended |
-| [0005](docs/adr/0005-technology-stack.md) | Technology stack | Accepted, amended |
-| [0006](docs/adr/0006-tool-adapter-contracts.md) | Tool adapter contracts | Accepted, amended |
-| [0007](docs/adr/0007-workflow-execution-model.md) | Workflow execution model | Accepted, amended |
-| [0008](docs/adr/0008-repository-structure.md) | Repository structure | Accepted, amended |
-| [0009](docs/adr/0009-mvp-scope-and-exit.md) | MVP scope and exit | Accepted, amended |
-| [0010](docs/adr/0010-agent-architecture.md) | Agent architecture | Accepted, amended; implementation pending |
-| [0011](docs/adr/0011-self-release-pipeline.md) | Self-release pipeline: signed OCI image, SBOM, provenance | Accepted, amended |
-| [0012](docs/adr/0012-positioning-vs-promotion-executors.md) | Positioning vs promotion executors (Kargo / Argo) | Accepted, amended |
-| [0013](docs/adr/0013-promotion-pr-workflow.md) | Promotion PR workflow (GitHub adapter) | Accepted, amended; implementation pending |
-| [0014](docs/adr/0014-api-slack-intent-routing.md) | API, Slack and intent routing (M5) | Accepted, amended; implementation pending |
-| [0015](docs/adr/0015-slack-connector.md) | Slack connector (notifications and commands) | Accepted, amended; notifier and adapter built, `gora reconcile` posts the promotion pull request and the merged promotion |
-| [0016](docs/adr/0016-a-gate-must-prove-it-can-fail.md) | A gate must prove it can fail | Accepted, amended |
-| [0017](docs/adr/0017-audit-journal-and-config-sources.md) | Audit journal and configuration sources | Accepted, amended |
-| [0018](docs/adr/0018-trust-and-promotion-policy.md) | Trust and promotion policy: verification, SBOM, provenance, VSA | Accepted, amended; implementation pending |
-| [0019](docs/adr/0019-operating-model.md) | Operating model: GORA owns the release repository; projects connect by contract | Accepted, amended |
-| 0020 | Reserved for Project Intelligence / ADR Sync (pinned by ADR-014) | — |
-| [0021](docs/adr/0021-platforms-and-native-gates.md) | Platforms: one image index (amd64, arm64), every gate on native hardware | Accepted, amended; implemented except section 3 |
-| [0022](docs/adr/0022-lifecycle-on-trunk.md) | Lifecycle on trunk: a candidate per merge, promotion through gates, platform states | Accepted, amended; implementation pending |
-| [0023](docs/adr/0023-command-model-and-stage-loop.md) | Command model and the stage loop: one grammar for CLI, API and Slack; no artifact stalls unseen | Accepted, amended; implementation pending |
-| [0024](docs/adr/0024-versions-and-promotion.md) | Versions and promotion: one version per candidate, final in `prod`, eligible versions in order | Accepted, amended; implementation pending |
-| [0025](docs/adr/0025-dependencies-and-migrations.md) | No dependencies between artifacts: a migration is an artifact like any other | Accepted |
-| [0026](docs/adr/0026-release-repository.md) | The release repository: its files, who writes them, their schema; owners decide policy | Accepted, amended; implementation pending |
-| [0027](docs/adr/0027-release-record.md) | The release record: attested verification results, signers by identity or key, the journal as a stream, the change log, a computed Release BOM | Accepted, amended; implementation pending |
+Decision Records are in [`docs/adr/`](docs/adr/). An accepted ADR changes only in its status;
+a new decision is a new ADR from `docs/adr/0000-template.md`.
 
 Workflow catalog: [`docs/catalog/workflow-catalog.md`](docs/catalog/workflow-catalog.md).
 Background, never a decision:
