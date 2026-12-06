@@ -1,4 +1,4 @@
-# ADR-009: MVP Scope and Milestones
+# ADR-009: MVP Scope and Exit
 
 **Status:** Accepted
 **Date:** 2026-04-11
@@ -7,7 +7,7 @@
 
 ## Context
 
-GORA has a broad long-term vision (ADR-001). Without explicit MVP boundaries and sequencing, the project risks premature expansion. This ADR defines what gets built first and in what order.
+GORA has a broad long-term vision (ADR-001). Without explicit MVP boundaries and sequencing, the project risks premature expansion. This ADR defines the MVP and its exit.
 
 ## Decision
 
@@ -50,5 +50,5 @@ The order of work is the backlog's, not this record's.
 
 ## Consequences
 
-- Self-releasing (Milestone 3) is a hard gate — it validates the entire model
+- Self-release (MVP exit 1) is a hard gate — it validates the entire model
 - cally-platform integration validates GORA against real-world multi-service delivery
