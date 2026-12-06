@@ -18,7 +18,7 @@ index is in README.
 - **Architecture.** Deterministic code owns workflow sequencing (ADR-002); an LLM interprets
   intent and never controls privileged execution (ADR-010). Git is the authoritative state, and
   Slack only an interface. External systems are reached only through narrow, bounded adapters
-  (ADR-006). No orchestration engine before it is justified (ADR-007). GORA stays a release
+  (ADR-006). No orchestration engine (ADR-002). GORA stays a release
   engine (ADR-001). It supports feature-based delivery and is no one organization's delivery
   model; feature flags and application rollback belong to the application.
 - **Where things go.** Source in `src/gora/`, laid out as ADR-008 shows; the stack is ADR-005.
