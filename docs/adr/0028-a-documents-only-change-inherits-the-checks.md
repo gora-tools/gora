@@ -46,9 +46,10 @@ its `COPY` lines). `candidate.yml` builds an image only for an artifact `gora ch
 `main` is never a candidate, and nothing waits for its `CI` result.
 
 * **The list of documents** is a literal in `scripts/gate/scope.sh`, one place: everything under
-  `docs/` and under `.claude/`, a Markdown file at the root, `.lint-exceptions`, `.ls-lint.yml`
-  and `.markdownlint-cli2.yaml`. Everything else is code: every `.md` below the root outside
-  those two directories, and all of `.github/`.
+  `docs/` and under `.claude/` but a shell script, a Markdown file at the root, `.lint-exceptions`,
+  `.ls-lint.yml` and `.markdownlint-cli2.yaml`. Everything else is code: a name ending in `.sh`
+  wherever it is (the source checks run shellcheck on every tracked `*.sh`), every `.md` below the
+  root outside those two directories, and all of `.github/`.
 * **No source or behaviour check reads a path of the list**; `docs`, the documents' own check,
   reads them. A source or behaviour check that starts to read one removes that path from the list
   in the same pull request. This is the decision's falsifier: such a check reading a listed path
