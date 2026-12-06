@@ -43,7 +43,8 @@ A read-only web UI: a projection of Git and the API, with no auth or database of
 
 Read endpoints: open on localhost, read-token for remote. Mutating endpoints and Slack
 commands: require a token; Slack requests are verified (signing secret / Socket-Mode auth).
-Auth is per-adapter (ADR-006) — a GitHub App installation token (ADR-006), Slack app tokens. No secrets in Git.
+Auth is per-adapter (ADR-006): a GitHub App installation token, Slack app tokens. No secrets in
+Git.
 
 ### Server
 

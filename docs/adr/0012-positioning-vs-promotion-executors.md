@@ -51,7 +51,7 @@ promotion would be a second writer of promotion state (L16).
 
 ## Consequences
 
-- The manifest and CLI must remain fully usable with **zero Kubernetes**. Any K8s
+- The release repository and the CLI must remain fully usable with **zero Kubernetes**. Any K8s
   integration is an adapter (ADR-006), never a core requirement.
 - Resist feature parity with Kargo: the state stays digest-only and thin.
 - Beside Argo CD, GORA writes the desired state and Argo CD applies it: promotion state has one

@@ -50,9 +50,8 @@ The agent layer is optional. All workflows must be executable without AI involve
 The MVP has no agent: CLI and Slack commands map directly to services. Natural-language intent
 and AI summaries come later, behind the same routing seam, and change no service.
 
-### Long-term vision
-
-This evolution is additive. The deterministic release engine remains the core. The agent is an interface enhancement, not a replacement for explicit workflow logic.
+The agent is additive: the deterministic release engine remains the core, and the agent is an
+interface, never a replacement for explicit workflow logic.
 
 ## Consequences
 
