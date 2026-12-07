@@ -211,7 +211,7 @@ verify-linux: docker-platform-check ## Behaviour checks on committed HEAD in a L
 # timed-out run exits 124. Without a LINUX_IMAGE, docker-platform-check, which it runs
 # first, stops with exit 2.
 
-red-first: ## Red-first proof (ADR-016 rule 1): TESTS, or CHECK=docker-smoke with EXPECT, on exported HEAD with BASE/FILES or PATCH applied
+red-first: ## Red-first proof (ADR-016 rule 1): TESTS, or CHECK=docker-smoke|check with EXPECT, on exported HEAD with BASE/FILES or PATCH applied
 	@exec $(call bounded,RED_FIRST_TIMEOUT) scripts/gate/red-first.sh --tests "$$TESTS" \
 		--check "$$CHECK" --expect "$$EXPECT" \
 		--base "$$BASE" --files "$$FILES" --patch "$$PATCH"
@@ -222,8 +222,9 @@ red-first: ## Red-first proof (ADR-016 rule 1): TESTS, or CHECK=docker-smoke wit
 # verify-export's, and the working tree is only read: a dirty one is refused. The variables
 # reach the script through the environment, which is how make passes a command-line variable.
 # Instead of TESTS, CHECK=docker-smoke EXPECT="<text>" runs the export's own docker-smoke,
-# which builds the image from the export, as it is and with the change applied: the proof is
-# exit 0, a failure that printed EXPECT. Exactly one of TESTS and CHECK; EXPECT only with CHECK.
+# which builds the image from the export, and CHECK=check EXPECT="<text>" the export's own
+# check, the source checks; each as it is and with the change applied: the proof is exit 0, a
+# failure that printed EXPECT. Exactly one of TESTS and CHECK; EXPECT only with CHECK.
 # RED_FIRST_TIMEOUT bounds both modes: at least 10x the slower of red-first proving its own tests
 # red (they run twice) and the docker-smoke check.
 

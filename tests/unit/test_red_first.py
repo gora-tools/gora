@@ -16,6 +16,12 @@ fixture's Makefile has a fake of that target: ``docker`` is a shim on ``PATH`` t
 calls and keeps an image as a file, the target "builds" the image it is given by tag, records
 what it was given and the export it ran in, prints ``smoke.out`` and exits with ``smoke.exit``,
 two files of the export that the change under proof rewrites. No test reaches Docker.
+
+The same mode with ``--check check`` runs the export's own ``make check``, and the fixture's
+Makefile has a fake of that target too, driven by ``check.exit`` and ``check.out``. The check's
+environment holds none of the caller's variables, ``DOCKER_FAKE_DIR`` included, so the fake
+records each call and its environment in a directory outside the export, whose absolute path
+the fixture writes into its Makefile.
 """
 
 import os
@@ -156,6 +162,26 @@ SMOKE_OUT_AT_HEAD = (
 )
 FIXED_IDENTITY = "red-first <red-first@example.invalid>"
 
+# What `make check` is in the fixture: it records its environment (env.N) and the export it ran
+# in (call.N) in the directory the Makefile names, and prints check.out, where @PWD@ is the
+# export's directory.
+CHECK_TARGET = "\ncheck:\n\t@sh ./check.sh '{records}'\n"
+CHECK_SH = """\
+n=$(( $(ls "$1" | grep -c '^env[.]') + 1 ))
+env > "$1/env.$n"
+{
+  echo "tree=$(git rev-parse 'HEAD^{tree}')"
+  echo "commits=$(git rev-list --count HEAD)"
+  echo "dirty=$(git status --porcelain | wc -l | tr -d ' ')"
+} > "$1/call.$n"
+sed "s#@PWD@#$(pwd)#g" check.out
+exit "$(cat check.exit)"
+"""
+# Red at the base, green at HEAD, as the fake docker-smoke is. Only the red output holds RULE.
+RULE = "F401 `json` imported but unused"
+CHECK_OUT_AT_BASE = f"src/thing.py:1:8: {RULE} (in @PWD@/src)\nFound 1 error.\n"
+CHECK_OUT_AT_HEAD = "All checks passed!\nchecked in @PWD@\n"
+
 CONFIG = '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
 THING_AT_BASE = "def f():\n    return 1\n"
 THING_AT_HEAD = "def f():\n    return 2\n"
@@ -202,6 +228,7 @@ class Repo:
     home: Path
     home_link: Path  # a link to home, kept outside this test's directory
     fake: Path  # where the docker shim and the fake docker-smoke keep their state
+    records: Path  # where the fake check records its calls
 
 
 def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -247,16 +274,21 @@ def repo(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Repo:
     """BASE (HEAD~1) has the defect; HEAD has the fix, and tests that bite without it."""
     root = tmp_path / "repo"
     root.mkdir()
+    records = tmp_path / "records"
+    records.mkdir()
     _git(root, "init", "-q")
     _write(root, {"pyproject.toml": CONFIG, "thing.py": THING_AT_BASE, "uv.lock": LOCK_AT_BASE})
     _write(root, {"tests/test_other.py": TEST_OTHER})
     _write(
         root,
         {
-            "Makefile": SMOKE_MAKEFILE,
+            "Makefile": SMOKE_MAKEFILE + CHECK_TARGET.format(records=records),
             "smoke.sh": SMOKE_SH,
             "smoke.exit": "3\n",
             "smoke.out": SMOKE_OUT_AT_BASE,
+            "check.sh": CHECK_SH,
+            "check.exit": "1\n",
+            "check.out": CHECK_OUT_AT_BASE,
         },
     )
     _commit(root, "base")
@@ -274,6 +306,8 @@ def repo(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Repo:
             "tests/test_broken.py": TEST_BROKEN,
             "smoke.exit": "0\n",
             "smoke.out": SMOKE_OUT_AT_HEAD,
+            "check.exit": "0\n",
+            "check.out": CHECK_OUT_AT_HEAD,
         },
     )
     _commit(root, "head")
@@ -305,6 +339,7 @@ def repo(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Repo:
         home,
         links / "home",
         fake,
+        records,
     )
 
 
@@ -1240,6 +1275,146 @@ def test_a_dirty_tree_is_refused_by_the_check(repo: Repo, dirt: str) -> None:
     assert code == 2
     assert lines[-1] == "red-first: ERROR (working tree is dirty)"
     assert _docker(repo) == []
+
+
+# --- the check: the export's own check ------------------------------------------------------
+
+CHECK_DEFECT = ["--base", "HEAD~1", "--files", "check.exit check.out"]
+CHECK_RED = f"src/thing.py:1:8: {RULE} (in <path>/export/src)"
+
+
+def source_check(
+    repo: Repo, *args: str, expect: str = RULE, env: dict[str, str] | None = None
+) -> tuple[int, list[str]]:
+    """``--check check`` with the text it must print, run as ``run`` runs the tests."""
+    return run(repo, "--check", "check", "--expect", expect, *args, env=env, tests="")
+
+
+def _records(repo: Repo, kind: str = "call") -> list[dict[str, str]]:
+    """What the fake check recorded, one entry per run: its export (call) or its env."""
+    found = sorted(repo.records.glob(f"{kind}.*"), key=lambda p: int(p.name.split(".")[1]))
+    return [
+        {k: v for k, _, v in (line.partition("=") for line in p.read_text("utf-8").splitlines())}
+        for p in found
+    ]
+
+
+def _check_patch(repo: Repo, exit_code: str, out: str) -> Path:
+    """A defect patch that makes the fake check exit with exit_code and print out."""
+    _write(repo.path, {"check.exit": exit_code, "check.out": out})
+    target = repo.path.parent / "check.patch"
+    target.write_text(_git(repo.path, "diff", "--", "check.exit", "check.out"), encoding="utf-8")
+    _git(repo.path, "checkout", "-q", "--", "check.exit", "check.out")
+    return target
+
+
+def _head_check(repo: Repo, exit_code: str, out: str) -> None:
+    """HEAD itself runs the check as given."""
+    _write(repo.path, {"check.exit": exit_code, "check.out": out})
+    _commit(repo.path, "check")
+
+
+def test_a_failing_source_check_that_prints_the_text_is_a_proof(repo: Repo) -> None:
+    code, lines = source_check(repo, *CHECK_DEFECT)
+    assert code == 0, lines
+    assert lines[-2:] == [CHECK_RED, "red-first: check failed, as EXPECT says"]
+    assert lines[0].startswith("red-first: running check on commit ")
+    assert "red-first: baseline green on HEAD" in lines
+    assert "red-first: check.exit as at HEAD~1" in lines
+    first, second = _records(repo)
+    assert (first["commits"], second["commits"]) == ("1", "2")
+    assert first["tree"] == _git(repo.path, "rev-parse", "HEAD^{tree}").strip()
+    assert first["dirty"] == second["dirty"] == "0"
+    assert _calls(repo) == [], "docker-smoke is not run"
+
+
+def test_a_defect_patch_is_a_proof_of_the_source_check(repo: Repo) -> None:
+    patch = _check_patch(repo, "1\n", CHECK_OUT_AT_BASE)
+    code, lines = source_check(repo, "--patch", str(patch))
+    assert code == 0, lines
+    assert lines[-2:] == [CHECK_RED, "red-first: check failed, as EXPECT says"]
+    assert "red-first: patch applied" in lines
+    assert len(_records(repo)) == 2
+
+
+def test_a_source_check_that_passes_is_not_a_proof(repo: Repo) -> None:
+    code, lines = source_check(repo, "--base", "HEAD~1", "--files", "")
+    assert code == 1
+    assert lines[-1] == "red-first: GREEN — check passed"
+    assert len(_records(repo)) == 2
+
+
+def test_a_red_baseline_of_the_source_check_is_an_error(repo: Repo) -> None:
+    _head_check(repo, "1\n", CHECK_OUT_AT_BASE)
+    code, lines = source_check(repo, *CHECK_DEFECT)
+    assert code == 2
+    assert lines[-1] == "red-first: ERROR (baseline check failed)"
+    assert CHECK_RED in lines
+    assert not any("as at" in line or "patch applied" in line for line in lines)
+    assert len(_records(repo)) == 1
+
+
+def test_the_text_in_a_green_source_check_baseline_is_an_error(repo: Repo) -> None:
+    code, lines = source_check(repo, *CHECK_DEFECT, expect="All checks passed")
+    assert code == 2
+    assert lines[-1] == "red-first: ERROR (EXPECT is in the green baseline's output)"
+    assert "All checks passed!" in lines
+    assert not any("as at" in line or "patch applied" in line for line in lines)
+    assert len(_records(repo)) == 1
+
+
+def test_a_source_check_that_fails_without_the_text_is_not_a_kill(repo: Repo) -> None:
+    code, lines = source_check(repo, *CHECK_DEFECT, expect="no such text")
+    assert code == 2
+    assert lines[-1] == "red-first: ERROR (check failed without EXPECT)"
+    assert CHECK_RED in lines
+    assert len(_records(repo)) == 2
+
+
+def test_red_first_syncs_nothing_and_never_asks_docker_for_the_source_check(repo: Repo) -> None:
+    """The check syncs its own group; no image is built, so there is none to remove."""
+    code, lines = source_check(repo, *CHECK_DEFECT)
+    assert code == 0, lines
+    assert len(_records(repo)) == 2
+    assert _uv_calls(repo) == []
+    assert _docker(repo) == []
+
+
+@pytest.mark.parametrize("state", [None, "state"])
+def test_nothing_of_the_callers_environment_reaches_the_source_check(
+    repo: Repo, state: str | None
+) -> None:
+    """Neither docker's nor uv's variables: the check asks no docker, and syncs as a clean run."""
+    env = {
+        "MAKEFLAGS": "-j9 PLATFORM=linux/amd64",
+        "FOO": "bar",
+        "DOCKER_HOST": "unix:///elsewhere.sock",
+        "DOCKER_CONTEXT": "colima",
+        "UV_PROJECT_ENVIRONMENT": "elsewhere",
+        "UV_CACHE_DIR": "elsewhere",
+    }
+    if state is not None:
+        env["XDG_STATE_HOME"] = str(repo.path.parent / state)
+    code, lines = source_check(repo, *CHECK_DEFECT, env=env)
+    assert code == 0, lines
+    seen_by_run = _records(repo, "env")
+    assert len(seen_by_run) == 2, "the baseline and the second run; the loop runs over both"
+    for seen in seen_by_run:
+        assert [name for name in seen if name.startswith(("DOCKER_", "UV_"))] == []
+        assert "FOO" not in seen
+        assert "j9" not in seen.get("MAKEFLAGS", "") + seen.get("MFLAGS", "")
+        assert (seen["HOME"], seen["TMPDIR"], seen["LC_ALL"]) == (str(repo.tmp), str(repo.tmp), "C")
+        assert seen["PATH"].split(":")[0] == str(repo.bin)
+        assert seen.get("XDG_STATE_HOME") == env.get("XDG_STATE_HOME")
+
+
+@pytest.mark.parametrize("name", ["lint", "verify", "check docker-smoke"])
+def test_another_check_than_the_two_is_a_wrong_call(repo: Repo, name: str) -> None:
+    code, _ = run(repo, "--check", name, "--expect", RULE, *CHECK_DEFECT, tests="")
+    assert code == 64
+    assert _records(repo) == []
+    assert _docker(repo) == []
+    assert _uv_calls(repo) == []
 
 
 def test_make_passes_the_check_and_its_text_as_it_passes_the_others() -> None:
