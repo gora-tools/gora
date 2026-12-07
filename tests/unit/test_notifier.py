@@ -85,12 +85,12 @@ def test_the_adapter_gets_the_bot_token_and_no_other_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tokens = _fake_adapter(monkeypatch)
-    bot, app, signing = "fake-sentinel-bot", "fake-sentinel-app", "fake-sentinel-signing"
+    bot, github, registry = "fake-sentinel-bot", "fake-sentinel-github", "fake-sentinel-registry"
     settings = Settings(
         slack_enabled=True,
         slack_bot_token=SecretStr(bot),
-        slack_app_token=SecretStr(app),
-        slack_signing_secret=SecretStr(signing),
+        github_token=SecretStr(github),
+        registry_token=SecretStr(registry),
         slack_channel="C1",
     )
 

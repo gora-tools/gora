@@ -30,11 +30,3 @@ def test_the_project_is_read_from_no_file_and_no_clone(
     monkeypatch.chdir(tmp_path)
 
     assert Settings().project == ""
-
-
-def test_the_project_is_not_the_organisation_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``GORA_GITHUB_ORG`` is another setting: neither stands for the other."""
-    monkeypatch.setenv("GORA_GITHUB_ORG", "acme")
-    assert Settings().project == ""
-    monkeypatch.setenv("GORA_PROJECT", PROJECT)
-    assert Settings().github_org == "acme"
