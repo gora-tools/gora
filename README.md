@@ -58,7 +58,6 @@ not from a default location. A secret is set by whoever starts the process, neve
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `GORA_GITHUB_ORG` | GitHub organisation (declared; no command reads it yet) | `gora-tools` |
 | `GORA_PROJECT` | The project a command acts on: its release repository, by its full name with its host, `github.com/<owner>/<name>`. The global option `-p, --project` wins; GORA guesses none from a clone | unset |
 | `GORA_GITHUB_TOKEN` | An installation token (`ghs_`). In CI, for `gora changes` and `gora register`, GORA's App's, made by the jobs `changes` and `register` of `candidate.yml`, each for its own command: for its reads on GitHub and, in the job `register`, for the rc tag `gora register` writes, its token alone able to create one. For `gora reconcile`, GORA's App's, made by the job `reconcile` of `stage-loop.yml` for that command, with `contents: write`, `pull-requests: write`, `statuses: write` and `metadata: read`, for its reads and its writes of a promotion. For `gora summary`, in the job of `attest.yml`, the run's `GITHUB_TOKEN` with `contents: read`, for its read. A token of a user account is refused; a secret, never printed | unset |
 | `GORA_REGISTRY_TOKEN` | An installation token (`ghs_`), in CI the run's `GITHUB_TOKEN` of the job `register` of `candidate.yml`, with `packages: write`, for the registry tag `gora register` writes on `ghcr.io` (ADR-022 section 14); a token of a user account is refused; a secret, never printed | unset |
@@ -66,9 +65,6 @@ not from a default location. A secret is set by whoever starts the process, neve
 | `GORA_SLACK_ENABLED` | Post release events to Slack; Slack is off unless `true` (`gora reconcile` posts the promotion pull request and the merged promotion) | `false` |
 | `GORA_SLACK_BOT_TOKEN` | Slack bot token used to post notifications (`gora reconcile` reads it) | unset |
 | `GORA_SLACK_CHANNEL` | Channel id notifications are posted to (`gora reconcile` reads it) | unset |
-| `GORA_SLACK_APP_TOKEN` | Slack app-level token for incoming commands (declared; not read yet) | unset |
-| `GORA_SLACK_SIGNING_SECRET` | Verifies Slack HTTP requests (declared; not read yet) | unset |
-| `GORA_LOG_LEVEL` | Log level (declared; no command reads it yet) | `INFO` |
 | `GORA_GIT` | Absolute path of the git the Git adapter runs, never looked up on `PATH`; a relative or empty value is refused (`gora changes`, `gora register`, `gora reconcile`, with or without `--dry-run`, and `gora summary` run it) | `/usr/bin/git` |
 | `GORA_AUDIT_LOG` | Absolute path of the audit journal, or `-` for standard error; empty counts as unset, relative is a usage error | see below |
 | `GORA_REVISION` | The source commit the image was built from; the release image sets it at build (`gora version`) | `unknown` |

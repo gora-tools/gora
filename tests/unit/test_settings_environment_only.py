@@ -15,13 +15,16 @@ import pytest
 import gora
 
 SRC = Path(gora.__file__).parent
-PRINT_LOG_LEVEL = "from gora.config.settings import Settings; print(Settings().log_level)"
+PRINT_GIT = "from gora.config.settings import Settings; print(Settings().git)"
+DEFAULT_GIT = "/usr/bin/git"
+GIT_FROM_A_FILE = "/opt/from-a-file/git"
+GIT_FROM_THE_ENVIRONMENT = "/opt/from-the-environment/git"
 
 
-def log_level_in_child(cwd: Path, extra_env: dict[str, str]) -> str:
+def git_in_child(cwd: Path, extra_env: dict[str, str]) -> str:
     env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "PYTHONPATH": str(SRC.parent), **extra_env}
     run = subprocess.run(
-        [sys.executable, "-c", PRINT_LOG_LEVEL],
+        [sys.executable, "-c", PRINT_GIT],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -32,28 +35,29 @@ def log_level_in_child(cwd: Path, extra_env: dict[str, str]) -> str:
 
 
 def test_a_dotenv_file_in_the_working_directory_is_ignored(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_text("GORA_LOG_LEVEL=DEBUG\n")
+    (tmp_path / ".env").write_text(f"GORA_GIT={GIT_FROM_A_FILE}\n")
 
-    assert log_level_in_child(tmp_path, {}) == "INFO"
+    assert git_in_child(tmp_path, {}) == DEFAULT_GIT
 
 
 def test_the_same_value_from_the_environment_takes_effect(tmp_path: Path) -> None:
-    # Calibration: the child does read GORA_LOG_LEVEL, so the INFO above means the file
+    # Calibration: the child does read GORA_GIT, so the default above means the file
     # was ignored, not that the setting is unreadable.
-    (tmp_path / ".env").write_text("GORA_LOG_LEVEL=DEBUG\n")
+    (tmp_path / ".env").write_text(f"GORA_GIT={GIT_FROM_A_FILE}\n")
 
-    assert log_level_in_child(tmp_path, {"GORA_LOG_LEVEL": "WARNING"}) == "WARNING"
+    extra = {"GORA_GIT": GIT_FROM_THE_ENVIRONMENT}
+    assert git_in_child(tmp_path, extra) == GIT_FROM_THE_ENVIRONMENT
 
 
 def test_no_other_default_file_is_read(tmp_path: Path) -> None:
     config = tmp_path / ".config" / "gora"
     config.mkdir(parents=True)
     for name in ("config", "config.toml", "config.yaml", "settings.env", ".env"):
-        (config / name).write_text("GORA_LOG_LEVEL=DEBUG\n")
-    (tmp_path / "gora.env").write_text("GORA_LOG_LEVEL=DEBUG\n")
+        (config / name).write_text(f"GORA_GIT={GIT_FROM_A_FILE}\n")
+    (tmp_path / "gora.env").write_text(f"GORA_GIT={GIT_FROM_A_FILE}\n")
 
     extra = {"XDG_CONFIG_HOME": str(tmp_path / ".config")}
-    assert log_level_in_child(tmp_path, extra) == "INFO"
+    assert git_in_child(tmp_path, extra) == DEFAULT_GIT
 
 
 PRINT_APP_ID = "from gora.config.settings import Settings; print(Settings().github_app_id)"
