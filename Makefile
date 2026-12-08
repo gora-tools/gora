@@ -4,15 +4,16 @@
 # targets (TESTING rule 1).
 #
 # Gates are placed by what they read (ADR-021 section 4). Source checks (`check`: ruff,
-# format, mypy, shellcheck) read text and run once; behaviour checks (`behaviour`: pytest)
-# run code and run on every platform. `full` runs both; `verify` is `check`, the Run gate
-# before a commit, and the tests are the Test gate's (`test`). Each syncs only the dependency
-# group it needs, and installs exactly uv.lock: --locked fails on a lockfile that does not
-# match pyproject.toml instead of rewriting it (rule 4). Each also installs the group
-# `build` and builds the project with it, not isolated: an isolated build resolves the
-# backend from the index, unhashed (TESTING rule 3; tests/unit/test_build_pins.py reads every
-# sync). Every other target runs the synced environment as it is (`uv run --no-sync`), so
-# none of them re-locks, re-syncs or drops extras.
+# shellcheck, import-linter, format, mypy) read text and run once; behaviour checks
+# (`behaviour`: pytest) run code and run on every platform. `full` runs both; `verify` is
+# `check`, the Run gate before a commit, and the tests are the Test gate's (`test`). Each
+# syncs only the dependency group it needs, and installs exactly uv.lock: --locked fails on a
+# lockfile that does not match pyproject.toml instead of rewriting it (rule 4). Each also
+# installs the group `build` and builds the project with it, not isolated: an isolated build
+# resolves the backend from the index, unhashed (TESTING rule 3;
+# tests/unit/test_build_pins.py reads every sync). Every other target runs the synced
+# environment as it is (`uv run --no-sync`), so none of them re-locks, re-syncs or drops
+# extras.
 
 IMAGE ?= gora:smoke
 UV_RUN := uv run --no-sync
@@ -107,8 +108,9 @@ lint: ## Lint (check mode, no cache): ruff, shellcheck on every tracked *.sh, an
 	if [ "$$n" -eq 0 ]; then echo "lint: git lists no *.sh file to check" >&2; exit 1; fi; \
 	echo "shellcheck --norc: $$n tracked *.sh"; \
 	git ls-files -z '*.sh' | xargs -0 $(UV_RUN) shellcheck --norc
-	$(UV_RUN) lint-imports --no-cache
+	$(UV_RUN) lint-imports pyproject.toml --no-cache
 # --norc: no .shellcheckrc, in the tree or in a home directory, can switch a check off.
+# pyproject.toml: lint-imports reads its contracts there alone; named no file, it reads setup.cfg or .importlinter first.
 
 format: ## Format code (writes; not a gate step)
 	$(UV_RUN) ruff format src/ tests/ scripts/ .github/actions/

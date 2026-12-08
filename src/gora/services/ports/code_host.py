@@ -3,10 +3,11 @@
 GORA reads the state of a repository, the head of a branch, its tags and what they record,
 from the code host; a clone only supplies content addressed by name. ``CodeHost`` is what the
 services need of the adapter that reads one, and each host has an adapter that serves it
-(``gora.adapters.code_hosts`` says which one reads a repository). It is owned by its consumer,
-as ``SlackPoster`` is. The GitHub reader imports nothing of a service; the mapping that
-chooses an adapter, ``gora.adapters.code_hosts``, names the port as the type its factories
-return, so that mypy checks each adapter against it.
+(``gora.adapters.code_hosts`` says which one reads a repository). It lives in
+``services/ports/``, below the scenarios that use it, as every port does (ADR-0030). The GitHub
+reader imports nothing of a service; the mapping that chooses an adapter,
+``gora.adapters.code_hosts``, names the port as the type its factories return, so that mypy
+checks each adapter against it.
 """
 
 from typing import Protocol
