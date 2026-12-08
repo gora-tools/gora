@@ -8,10 +8,13 @@
 #   tests/unit/test_build_pins.py fails. pyproject.toml's required-version is a floor for
 #   developers and does not move with them.
 # - Python: a bump of the python:3.12-slim-trixie digest in deployments/docker/base.Dockerfile
-#   to a new patch fails the build of the base, which checks its interpreter against ARG
-#   PYTHON_VERSION, when a person runs base.yml; no check of a pull request builds the base.
-#   The reviewer sets ARG PYTHON_VERSION in that file to the new patch in the same pull
-#   request. The release image ships the Python of the base digest it names, declared beside
+#   carries Debian packages as new as the day its image was built, and may carry a new patch of
+#   Python. The build of the base, which only base.yml runs (a person starts it; no check of a
+#   pull request builds the base), fails on either left behind: the interpreter against ARG
+#   PYTHON_VERSION, every Debian package against the snapshot, which must be at least as new as
+#   the image. So the reviewer moves, in the same pull request, ARG PYTHON_VERSION to the new
+#   patch and the snapshot with debian.lock and GIT_VERSION (TESTING rule 3).
+#   The release image ships the Python of the base digest it names, declared beside
 #   it as ARG BASE_PYTHON_VERSION in deployments/docker/Dockerfile, which CI installs with the
 #   pinned uv: the pull request that moves that digest moves the declaration, and if that uv
 #   cannot install the patch, CI fails visibly there, and the uv pin is bumped in the same
@@ -28,8 +31,8 @@
 #   rises with it: a floor is the lowest version proven, the one uv.lock carries and CI runs
 #   (ADR-021 amendment).
 # - Debian packages of the base image: no ecosystem here reads them;
-#   deployments/docker/debian.sources, debian.lock and GIT_VERSION move by hand
-#   (TESTING rule 3).
+#   deployments/docker/debian.sources, debian.lock and GIT_VERSION move by hand, with every
+#   bump of the python digest (TESTING rule 3).
 version: 2
 updates:
   - package-ecosystem: github-actions

@@ -78,8 +78,8 @@ RUN test "$(ls -A /etc/apt/sources.list.d)" = debian.sources && test ! -e /etc/a
 
 # Where the image comes from, and the two imports of the Debian archive it was built from:
 # the same ids debian.sources names (tests/unit/test_build_pins.py compares them).
-ARG DEBIAN_SNAPSHOT=20261109T145047Z
-ARG DEBIAN_SECURITY_SNAPSHOT=20261109T173309Z
+ARG DEBIAN_SNAPSHOT=20261208T023156Z
+ARG DEBIAN_SECURITY_SNAPSHOT=20261207T232309Z
 LABEL org.opencontainers.image.source="https://github.com/gora-tools/gora" \
       org.opencontainers.image.description="GORA's base image: Debian, Python and git" \
       tools.gora.debian-snapshot=$DEBIAN_SNAPSHOT \
