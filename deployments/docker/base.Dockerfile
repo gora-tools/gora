@@ -10,7 +10,7 @@
 #
 # No uv, no pip, no virtual environment, no user, no GORA code. The release image adds those.
 
-FROM python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 # The exact Python of the base: the interpreter of the image above. A base with another one
 # fails the build here.
 #
