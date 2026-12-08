@@ -1,6 +1,6 @@
 # The SHA-256 of each Release file (InRelease) the snapshot of debian.sources serves, one per
 # suite (TESTING rule 3). The build fails unless apt fetched exactly these: they hold the
 # hashes of the package indices, which hold the hashes of the packages.
-0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675  trixie
-9e20e40602a0f481cafc974e31bc181c15e0cc0386db68c1ffae064a309a7a94  trixie-updates
-a0bfcaff116a6a2b19d6cb81ba69789b8dcaad9cf6b659dd745911b10ca7dcbb  trixie-security
+bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  trixie
+e5db1fd6b62cc14be773d0d59f19e4832e89cbee7d0b81285ffe3a2f7989abfc  trixie-updates
+dbb1a48e053e3a0cbea933650951a01e1fc9e2854167cffcdb196afd161a7d88  trixie-security
