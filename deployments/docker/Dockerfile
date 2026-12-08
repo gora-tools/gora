@@ -37,7 +37,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
-FROM ghcr.io/gora-tools/gora-base@sha256:9b281fb7d67161ccc62544db6098c9d8fb5915a971a2be2c286fe74e9aae4a59 AS build
+FROM ghcr.io/gora-tools/gora-base@sha256:82e7f26a2dfd499104d0860030da7836c36b920326a076a9c1f85e86415bafa5 AS build
 
 # The commit this image is built from: a full commit SHA, or the build fails here.
 ARG GORA_REVISION
@@ -73,7 +73,7 @@ RUN uv sync --locked --no-default-groups --group build --no-editable \
 # The backend leaves the image: an exact sync without the group removes it.
 RUN uv sync --locked --no-default-groups --no-editable
 
-FROM ghcr.io/gora-tools/gora-base@sha256:9b281fb7d67161ccc62544db6098c9d8fb5915a971a2be2c286fe74e9aae4a59 AS runtime
+FROM ghcr.io/gora-tools/gora-base@sha256:82e7f26a2dfd499104d0860030da7836c36b920326a076a9c1f85e86415bafa5 AS runtime
 
 # What this image ships of the base above: the Python of its interpreter, and the Debian
 # package git the Git adapter runs at /usr/bin/git (GORA_GIT, ADR-006). Both belong to the
