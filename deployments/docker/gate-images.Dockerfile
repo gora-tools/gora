@@ -16,7 +16,7 @@
 # crane:      the tool that moves the per-platform images between CI jobs as OCI layouts, copied
 #   out of this image the same way.
 
-FROM ghcr.io/astral-sh/uv:0.13.10-python3.12-trixie@sha256:9f50f1b429323c90b42f680949330f6df669272329fdab5e682575476228cec9 AS linux-gate
+FROM ghcr.io/astral-sh/uv:0.13.13-python3.12-trixie@sha256:6d8621dd71c2a7b1707de1c3d45bdd450887ac1f9975ef479d26be993f6cece4 AS linux-gate
 
 FROM moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c AS buildkit
 
@@ -24,6 +24,6 @@ FROM registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb
 
 FROM ghcr.io/gora-tools/gora-scanner@sha256:28c40a41d0c2418bcf40b28b4d2a2287a6fbc4550a2e932603f106180196a4e0 AS scanner
 
-FROM docker/buildx-bin:0.37.2@sha256:f3acee6a2e18c8528ea096762e21e4c793c5a8001380f28801701b2112ae932a AS buildx
+FROM docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 AS buildx
 
 FROM gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1 AS crane
