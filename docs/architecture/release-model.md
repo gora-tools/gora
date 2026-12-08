@@ -238,13 +238,13 @@ flowchart LR
   sync (nothing is offered; a newer version the stage before holds failed or was rejected there, or
   was passed over here, and `gora status` says which). It also shows whether the version the stage
   holds is verified, failed or rejected, and how many offered versions wait.
-- **When it runs.** On every event (a registration, a merge, a status, a review) and as a
-  periodic reconciliation, so a missed event delays the loop but never strands an artifact. The
-  re-check never holds back or batches a version, so it is not a schedule (L20). Each run
-  computes from Git, the code host and the registry, and keeps no state of its own. A build in
-  a code repository reaches it through GORA's server, which wakes the release repository's
-  pipeline on the registry's event and on its own timer; the delay has a published bound with
-  its conditions, and the runs of one release repository never overlap (ADR-0031).
+- **When it runs.** On a registration, a merge and a status, and as a periodic reconciliation,
+  so a missed event delays the loop but never strands an artifact; a review does not start it
+  yet (§13 #46). The re-check never holds back or batches a version, so it is not a schedule
+  (L20). Each run computes from Git, the code host and the registry, and keeps no state of its
+  own. Decided, not built (§13 #44, ADR-0031): GORA's server wakes the release repository's
+  pipeline on a build's event in a code repository and on its own timer, with a published bound
+  on the delay and its conditions.
 
 One artifact, two developers, step by step (the history of section 3):
 
@@ -701,5 +701,5 @@ workflow and its header, not here.
 | 42 | The schema refuses a policy whose stages are not `dev`, `staging` and `prod`, in that order | not built | — | ADR-004 |
 | 43 | `gora check` reads a release repository's workflows, its event policy and its approval of outside contributors | not built | — | ADR-0029 |
 | 44 | GORA's server, first slice: the receiver of a build's `registry_package` event, its timer, redelivery, the heartbeat from the host's history of runs (Actions: read), and the wake-up of the release repository's pipeline by `repository_dispatch` with a token narrowed to `contents: write` on that repository; it starts only with the signing adapter (#32), and an external check with a known period watches it | not built | — | ADR-019 §5, ADR-0031 |
-| 45 | One writer per release repository: every job that writes about a promotion runs in one concurrency group (`register` and `attest.yml` write once, outside it); every write conditional where the host allows, a `gora/*` branch moved with `updateRefs` and `beforeOid` | part | `.github/workflows/stage-loop.yml` | ADR-0031 |
+| 45 | One writer per release repository. Built: the loop's one concurrency group (`stage-loop.yml`); `register` and `attest.yml` write once, outside it. Decided: a `gora/*` branch moved with `updateRefs` and `beforeOid` instead of read-then-force (`write_branch`), and every write conditional where the host allows | part | `.github/workflows/stage-loop.yml` | ADR-0031 |
 | 46 | A review starts the loop: a workflow on `pull_request_review` with no secret, then the loop on `workflow_run` from `main`; until then a person runs the pipeline after an approval | not built | — | ADR-0029, ADR-0031 |
