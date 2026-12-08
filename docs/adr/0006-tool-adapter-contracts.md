@@ -3,6 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-04-11
 
+Amended by ADR 0030: ports are declared in `services/ports/`, not by the service that consumes them, and ADR 0030 replaces the list of its section Ports; release-model section 13 names the ports.
+
 ---
 
 ## Context
