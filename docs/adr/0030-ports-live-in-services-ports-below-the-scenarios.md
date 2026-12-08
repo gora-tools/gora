@@ -55,7 +55,10 @@ does not have and change its contracts, and hold nothing a subpackage of `servic
 
 * Good, because an adapter depends on port modules, not on a scenario and what it imports.
 * Good, because a port with several consumers has one home.
-* Good, because both rules are held by a check, not by review.
+* Good, because the rules of this record on what a port and an adapter import of GORA are held by
+  a check, not by review.
+* Bad, because that a port module imports no library but the standard library and pydantic is held
+  by review alone.
 * Bad, because `code_host.py` and `registry.py` move, and every import of them is rewritten.
 
 ### Confirmation
@@ -63,4 +66,5 @@ does not have and change its contracts, and hold nothing a subpackage of `servic
 Release-model section 13 row 36 builds it, and until it is built none of this is in force. Then
 import-linter holds it, beside ADR-008's two contracts: a layers contract in `gora.services` puts
 the scenarios above `ports` and is exhaustive, so every new module of `services/` is placed in one
-of the two; a forbidden contract keeps `gora.adapters` off every scenario.
+of the two; a forbidden contract keeps `gora.services.ports` off every module of GORA but
+`domain/`; and one keeps `gora.adapters` off every scenario.
