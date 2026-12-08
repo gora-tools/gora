@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-04-11
 
-Amended by ADR 0030: a port is declared in a port module of `services/`, not in the service that consumes it, and the list of ports lives in release-model section 13 (section Ports).
+Amended by ADR 0030: ports are declared in `services/ports/`, not by the service that consumes them, and ADR 0030 replaces the list of its section Ports; release-model section 13 names the ports.
 
 ---
 
