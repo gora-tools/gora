@@ -107,10 +107,13 @@ select = [
     "SIM",  # flake8-simplify
     "TCH",  # flake8-type-checking
     "RUF",  # ruff-specific rules
+    "INP",  # flake8-no-pep420
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "src/gora/domain/**/*.py" = ["TCH001", "TCH003"]  # Pydantic models need runtime imports, not TYPE_CHECKING
+".github/actions/provenance-predicate/predicate.py" = ["INP001"]  # a script run by path, not a module
+"tests/fixtures/github/rehearse_tags.py" = ["INP001"]  # a script run by path, not a module
 
 [tool.importlinter]
 root_package = "gora"
@@ -176,6 +179,28 @@ forbidden_modules = [
     "gora.services.registration",
     "gora.services.summary",
 ]
+
+[[tool.importlinter.contracts]]
+name = "ports are independent"
+type = "layers"
+containers = ["gora.services.ports"]
+layers = [
+    "bundle_verifier | code_host | git_history | promotion_host | registry | slack_poster | tag_writer",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "only the driving side wires adapters"
+type = "forbidden"
+source_modules = [
+    "gora.audit",
+    "gora.build_info",
+    "gora.config",
+    "gora.domain",
+    "gora.services",
+    "gora.text",
+]
+forbidden_modules = ["gora.adapters"]
 
 [tool.mypy]
 python_version = "3.12"
