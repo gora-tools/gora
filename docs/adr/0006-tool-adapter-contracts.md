@@ -3,6 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-04-11
 
+Amended by ADR 0030: a port is declared in a port module of `services/`, not in the service that consumes it, and the list of ports lives in release-model section 13 (section Ports).
+
 ---
 
 ## Context
