@@ -1191,7 +1191,7 @@ def test_an_invalid_setting_is_a_usage_error_with_its_variable_and_no_value(
 def test_a_setting_that_is_valid_does_not_stop_the_command(
     gora: Gora, history: History, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GORA_LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("GORA_SLACK_CHANNEL", "C1")
     run = gora(host=FakeHost(history.c[7]), cwd=history.root)
     assert (run.code, run.lines) == (0, ["api 0.1.0-rc"])
 

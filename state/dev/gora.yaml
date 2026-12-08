@@ -6,12 +6,12 @@ metadata:
   artifact: gora
 spec:
   image: ghcr.io/gora-tools/gora
-  digest: sha256:2f710aea68f63a5c6fc54a7dfa69b48737629d0169975aa3e14e3e7e0d59f66f
-  version: 0.7.0-rc
-  sourceCommit: 28958a212507a70ff3b21ce2d5995e456e2a574a
+  digest: sha256:38c1207d0c64cf65171e41563ff81b20ff078b820358265b1fe177e3a7c30380
+  version: 0.7.1-rc
+  sourceCommit: 9aababcc1eb3d4aa803c0d0df268fd7f39e8587b
   evidence:
-    vsa: sha256:638102db5f17dca6132f4831c21945d02948d9cee68dcb2b7d5906c381d7dbe9
+    vsa: sha256:c8bd23c6a9d95fef6069dd67b98deacb6509434eac1cb62b532de1c3ab6b21fd
     policy: sha256:0d4bb9ef27ce3e47253d6c37a4a2b0370a9f063c87cb51a8d47c7823aad883ff
     result: passed
-    time: "2026-12-03T19:32:41Z"
-writtenBy: 0.6.1-rc
+    time: "2026-12-07T05:17:07Z"
+writtenBy: 0.7.0-rc

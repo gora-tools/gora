@@ -30,6 +30,7 @@ from typing import Any, Self
 import httpx2
 import pytest
 import trustme
+from pydantic import SecretStr
 
 from gora.adapters.ghcr import GhcrRegistry, RegistryError
 from gora.adapters.github import GitHubAdapter, GitHubError, GitHubReader
@@ -315,14 +316,15 @@ def test_the_http_core_has_no_answer_for_a_404() -> None:
 # --- the secrets of the settings -------------------------------------------------------------
 
 
-def test_the_slack_secrets_are_not_in_the_text_of_the_settings(
+def test_the_secrets_are_not_in_the_text_of_the_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     values = {
-        "GORA_SLACK_BOT_TOKEN": "fake-sentinel-bot",
-        "GORA_SLACK_APP_TOKEN": "fake-sentinel-app",
-        "GORA_SLACK_SIGNING_SECRET": "fake-sentinel-signing",
+        f"GORA_{name.upper()}": f"fake-sentinel-{name}"
+        for name, field in Settings.model_fields.items()
+        if field.annotation is SecretStr
     }
+    assert values  # a calibration: the settings hold secrets, so the loop below checks something
     for name, value in values.items():
         monkeypatch.setenv(name, value)
     settings = Settings()

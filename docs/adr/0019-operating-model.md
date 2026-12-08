@@ -3,6 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-10-03
 
+Amended by ADR 0029: a release repository's pipeline runs no code of a pull request, a condition of connecting (section 3).
+
 ---
 
 ## Context
