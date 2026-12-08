@@ -5,6 +5,8 @@
 
 Amended by ADR 0029: a release repository's pipeline runs no code of a pull request, a condition of connecting (section 3).
 
+Amended by ADR 0031: GORA's server wakes the release repository's pipeline with `repository_dispatch`, on a build's `registry_package` event and on its own timer; it runs no stage loop, writes no release state and holds no key of the App (sections 4, 5, 7, Consequences).
+
 ---
 
 ## Context

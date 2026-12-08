@@ -3,6 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-10-04
 
+Amended by ADR 0031: a person, GORA's server or the scheduler may wake `gora reconcile`, and a wake-up is no request; every write about a promotion runs in one concurrency group per release repository, conditional where the host allows; the server's timer is the periodic reconciliation, with a published bound (sections 2, 6, 8, 12).
+
 ---
 
 ## Context

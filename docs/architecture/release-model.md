@@ -241,7 +241,10 @@ flowchart LR
 - **When it runs.** On every event (a registration, a merge, a status, a review) and as a
   periodic reconciliation, so a missed event delays the loop but never strands an artifact. The
   re-check never holds back or batches a version, so it is not a schedule (L20). Each run
-  computes from Git, the code host and the registry, and keeps no state of its own.
+  computes from Git, the code host and the registry, and keeps no state of its own. A build in
+  a code repository reaches it through GORA's server, which wakes the release repository's
+  pipeline on the registry's event and on its own timer; the delay has a published bound with
+  its conditions, and the runs of one release repository never overlap (ADR-0031).
 
 One artifact, two developers, step by step (the history of section 3):
 
@@ -426,12 +429,14 @@ section 3, L23). A project has one release repository and any number of code rep
 - A required Conventional Commits check of the PR title; a squash commit takes the PR title as
   its subject and the PR body as its body.
 - The repository deletes head branches after merge.
-- GORA's App installed, its `contents: write` for its version tags alone (ADR-019 section 4).
+- GORA's App installed, its `contents: write` for its version tags alone (ADR-019 section 4);
+  with GORA's server, Packages: read as well, for the build's event (ADR-0031).
 - Tag rules: only GORA's identity creates a `v*` tag, and nobody updates or deletes one; nobody
   creates a `prod/*` tag (ADR-022 section 6).
 - CI builds a candidate only from `main`, once, and leaves the digest with its provenance under
-  the build pointer `src-<commit>`; the image carries its source commit, not its version. A
-  build filter in CI saves work and decides nothing (ADR-019 section 3).
+  the build pointer `src-<commit>`, its last write, after the signature and the provenance
+  (ADR-0031); the image carries its source commit, not its version. A build filter in CI saves
+  work and decides nothing (ADR-019 section 3).
 - `main` always promotable: unfinished work behind flags.
 
 ### The release repository
@@ -674,7 +679,7 @@ workflow and its header, not here.
 | 20 | The commands of ADR-023 section 2 beyond `version`, `changes`, `register`, `summary` and `reconcile`: `reconcile` registering new builds by `src-<commit>` and acting in every stage, `register ARTIFACT [COMMIT]`, `gora check`, groups in the help, `promote`, `reject`, `rollback`, `migrate`, `changelog`, `bom`, `branches`, `history`, `digest`; the HTTP API beyond `/healthz` | not built | — | ADR-023 §2 |
 | 21 | The stage loop for the first stage: `gora reconcile` opens and keeps GORA's promotion PR, posts GORA's status and enables auto-merge, one version at a time from the statuses on the setting commit; `stage-loop.yml` starts it after Candidate, on a status of a verification, on the periodic reconciliation and on a person's dispatch | built | `gora.services.reconcile`, `.github/workflows/stage-loop.yml`, `tests/unit/test_stage_loop_workflow.py`, `tests/integration/test_reconcile.py` | ADR-023 §8, ADR-024 §3, §4 |
 | 22 | Every stage after the first: "verified" read for a later stage, so nothing is offered past `dev`; the order of stages and the final version only from a verified digest beyond `dev`; rollback to a digest the stage held; the states of L24 for every stage; an expired required check run again | not built | — | ADR-024 §3, §4, §6, §10 |
-| 23 | The periodic reconciliation: `stage-loop.yml` is scheduled 48 times a day (`17,47 * * * *`); measured 2026-12-04 to 06, about three runs a day, eight hours apart; the cause is not established | part | `.github/workflows/stage-loop.yml` | ADR-023 §8 |
+| 23 | The periodic reconciliation: `stage-loop.yml` is scheduled 48 times a day (`17,47 * * * *`); measured 2026-12-03 to 08, 12 of 253 slots, 2.3 a day; the cause is not established; decided: the host's scheduler is an optional layer and the server's timer the guarantee (#44) | part | `.github/workflows/stage-loop.yml` | ADR-023 §8, ADR-0031 |
 | 24 | GORA deletes its own merged `gora/*` branches; unmerged branches past the policy's age are reported | not built | — | ADR-022 §13 |
 | 25 | The pipeline of a candidate: `candidate.yml` runs `guard` and `changes` on every push to `main`, then `build`, `register` and `attest` for the artifact `gora changes` names, each GORA command from the pipeline's one image by digest | built | `.github/workflows/candidate.yml`, `tests/unit/test_candidate.py`, `tests/unit/test_candidate_register.py` | ADR-011, ADR-026 §9 |
 | 26 | The pipeline's digest: until `prod` holds a version of GORA, a registered candidate that is not rejected; then the digest `prod` holds; nothing checks either | not built | — | ADR-011, ADR-024 §9 |
@@ -685,7 +690,7 @@ workflow and its header, not here.
 | 31 | The GitHub writer: `create_tag`, which never moves a tag, and the stage loop's tree, commit, `gora/` branch, status, auto-merge and close, through the port `PromotionHost`; no merge operation | built | `gora.adapters.github`, `tests/unit/test_github_adapter.py::test_the_adapter_has_exactly_these_public_methods` | ADR-006 |
 | 32 | The signer and the signing adapter: GORA's keys in a signer that never releases them (AWS KMS first), reached only through the adapter; tokens made for one operation and revoked when it ends | not built | — | ADR-006, ADR-017, ADR-023 §11 |
 | 33 | GORA's App: its key a secret of the environment `gora`, which only `main` reaches; rulesets let it alone create version and state tags and write `gora/*` branches; each job that needs it makes its token, narrowed to its permissions and revoked when the job ends; a read or a write refuses a token of a user account | part | gora-infra; `.github/workflows/candidate.yml`, `.github/workflows/stage-loop.yml`, `tests/unit/test_github_token.py` | ADR-022 §14, ADR-023 §11 |
-| 34 | The server and its hardening, the agent, Slack commands and the UI | not built | — | ADR-010, ADR-014, ADR-019 §5 |
+| 34 | The server beyond its first slice (#44), and its hardening, the agent, Slack commands and the UI | not built | — | ADR-010, ADR-014, ADR-019 §5 |
 | 35 | Slack: `gora reconcile` posts the promotion PR it opens and the promotion merged on `main`; decided: no message for an opened PR, one message per fact, keyed by its commit, a message for a rejection, and a request for review to the approvers of an `approval` stage | part | `gora.services.notifier`, `gora.adapters.slack`, `tests/unit/test_notifier.py` | ADR-013, ADR-015 |
 | 36 | Ports that declare their errors, in `services/ports/` below the scenarios: `PromotionHost`, `TagWriter`, `BundleVerifier` and `SlackPoster` leave their services, `CodeHost`, `Registry` and `RegistryTagger` move there, and the port `GitHistory` replaces `GitRepository` in services; services that import no adapter, ports that import nothing of GORA but `domain/`, adapters that import no scenario, ports that import no other port, adapters wired only by the driving side; import-linter contracts | built | `gora.services.ports` (`git_history`, `promotion_host`, `tag_writer`, `bundle_verifier`, `slack_poster`, `code_host`, `registry`), `pyproject.toml` (`[tool.importlinter]`), `tests/unit/test_layers.py`, `tests/unit/test_packages.py` | ADR-006, ADR-008, ADR-0030 |
 | 37 | The final tag `vX.Y.Z` with its trailer `Gora-final`, the registry tag `X.Y.Z`, the state tag `prod/YYYY.MM.DD.N`, the build pointer `src-<commit>`, and the tag rulesets of ADR-022 section 6 in `gora` and `gora-release` | not built | — | ADR-022 §6, ADR-024 §2 |
@@ -695,3 +700,6 @@ workflow and its header, not here.
 | 41 | GORA's required status, bound to its App and required by a ruleset, and what it checks: L16, L23, L25, the retirements of ADR-026 section 14 and the removal of an attester | not built | — | ADR-022 §15, ADR-026 §13, §14, ADR-027 §7 |
 | 42 | The schema refuses a policy whose stages are not `dev`, `staging` and `prod`, in that order | not built | — | ADR-004 |
 | 43 | `gora check` reads a release repository's workflows, its event policy and its approval of outside contributors | not built | — | ADR-0029 |
+| 44 | GORA's server, first slice: the receiver of a build's `registry_package` event, its timer, redelivery, the heartbeat from the host's history of runs (Actions: read), and the wake-up of the release repository's pipeline by `repository_dispatch` with a token narrowed to `contents: write` on that repository; it starts only with the signing adapter (#32), and an external check with a known period watches it | not built | — | ADR-019 §5, ADR-0031 |
+| 45 | One writer per release repository: every job that writes about a promotion runs in one concurrency group (`register` and `attest.yml` write once, outside it); every write conditional where the host allows, a `gora/*` branch moved with `updateRefs` and `beforeOid` | part | `.github/workflows/stage-loop.yml` | ADR-0031 |
+| 46 | A review starts the loop: a workflow on `pull_request_review` with no secret, then the loop on `workflow_run` from `main`; until then a person runs the pipeline after an approval | not built | — | ADR-0029, ADR-0031 |
