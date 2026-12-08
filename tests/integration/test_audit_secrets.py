@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from typer.testing import CliRunner
 
 import gora
@@ -374,10 +375,14 @@ def test_the_holding_event_carries_no_secret(
 
 
 def test_the_secret_variables_are_the_ones_settings_reads() -> None:
-    names = set(secret_variables())
-    # Derived from Settings, so a new token field is covered the day it is added.
-    assert {"GORA_SLACK_BOT_TOKEN", "GORA_SLACK_APP_TOKEN"} <= names
-    assert "GORA_SLACK_SIGNING_SECRET" in names
+    # Derived from Settings, so a secret field whose name does not end in token or secret turns
+    # this red, and a new one is covered the day it is added.
+    secrets = {
+        f"GORA_{name.upper()}"
+        for name, field in Settings.model_fields.items()
+        if field.annotation is SecretStr
+    }
+    assert set(secret_variables()) == secrets
 
 
 # --- calibration: each guard registers what it guards against -------------------------

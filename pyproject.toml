@@ -29,9 +29,6 @@ api = [
     "fastapi>=0.165.0",
     "uvicorn[standard]>=0.54.0",
 ]
-slack = [
-    "slack-bolt>=1.30.0",
-]
 
 # Development tools, split by what reads them (ADR-021 section 4): `test` and `check`, neither
 # installed by default or in the release image. `test` runs the suite: the behaviour

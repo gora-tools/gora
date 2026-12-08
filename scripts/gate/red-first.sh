@@ -2,15 +2,18 @@
 # The red-first proof of ADR-016 rule 1, run by the repository: a check is run on committed
 # HEAD, exported, first as HEAD has it and then with named files taken from a base commit or
 # a defect patch applied, and the proof holds only when it passes without the change and
-# fails with it. The check is named tests, or the export's own docker-smoke.
+# fails with it. The check is named tests, or the export's own docker-smoke or check.
 # Gate-defining file (ADR-0016 rule 7).
 #
 #   red-first.sh --tests "IDS" [--base REV --files "PATHS"] [--patch FILE]
 #   red-first.sh --check docker-smoke --expect "TEXT" [--base REV --files "PATHS"] [--patch FILE]
+#   red-first.sh --check check --expect "TEXT" [--base REV --files "PATHS"] [--patch FILE]
 #
 # IDS      pytest node ids or paths, separated by spaces.
-# --check  docker-smoke, the only one: the export is committed and `make docker-smoke` runs in
-#          it, which builds the release image from the export's HEAD and smoke-tests it.
+# --check  docker-smoke or check, the names of the two make targets. docker-smoke: the export
+#          is committed and `make docker-smoke` runs in it, which builds the release image from
+#          the export's HEAD and smoke-tests it. check: the export is committed and `make check`
+#          runs in it, the source checks (ADR-021 section 4).
 # --expect with --check, and only with it: the text, a fixed string on one line, that the
 #          failing run must print. A failure without it is not the defect (a failed pull, a
 #          refused network). It is matched against the output as shown, after scrub, so an
@@ -34,15 +37,18 @@
 #
 # Check: the export is committed (a fixed author and committer, no hook, no signing, no ignore
 # file of this machine) and its tree must be HEAD's. The check is `make -C EXPORT
-# docker-smoke IMAGE=TAG` with TAG the run's own, under env -i with only PATH, HOME, TMPDIR,
-# LC_ALL, each DOCKER_* variable of the caller and XDG_STATE_HOME when the caller has it set,
-# so that the bounded runs of the export land in the same log as every other run of this
-# machine (limit-report.sh): no make variable, MAKEFLAGS or other variable of the caller's
-# reaches it, so the build is on the Docker host's own platform. It runs as the export has it
-# (the baseline), which must exit 0 without TEXT in its output (ADR-016 rule 2), then the
-# change is applied, the export is committed again and it runs again. No uv environment is
-# synced. The run's image is removed after each run and on every
-# exit, INT and TERM included, when it is present; containers are run-container.sh's.
+# docker-smoke IMAGE=TAG` with TAG the run's own, or `make -C EXPORT check`, under env -i with
+# only PATH, HOME, TMPDIR, LC_ALL and XDG_STATE_HOME when the caller has it set, so that the
+# bounded runs of the export land in the same log as every other run of this machine
+# (limit-report.sh), and, for docker-smoke only, each DOCKER_* variable of the caller: no make
+# variable, MAKEFLAGS or other variable of the caller's reaches it, so the build of
+# docker-smoke is on the Docker host's own platform. It runs as the export has it (the
+# baseline), which must exit 0 without TEXT in its output (ADR-016 rule 2), then the change is
+# applied, the export is committed again and it runs again. red-first syncs nothing itself in
+# either check: check syncs the check group through its own sync step, so a sync that fails is
+# the check failing. The image of a docker-smoke run is removed after each run and on every
+# exit, INT and TERM included, when it is present; containers are run-container.sh's. check
+# builds no image and asks docker nothing.
 #
 # The verdict is the last line. Tests: a failed test's node id is printed above it, one per
 # line:
@@ -58,14 +64,15 @@
 # A second run with pytest exit 1, an error and no failed test is exit 2 as well: a fixture
 # that breaks is not a test that bites.
 #
-# Check, with the lines of the run as shown (scrubbed) above the verdict:
-#   exit 0  red-first: docker-smoke failed, as EXPECT says
+# Check, with the lines of the run as shown (scrubbed) above the verdict, CHECK being
+# docker-smoke or check:
+#   exit 0  red-first: CHECK failed, as EXPECT says
 #           the second run exited non-zero and printed EXPECT; each shown line holding it
 #           is printed above
-#   exit 1  red-first: GREEN — docker-smoke passed
-#   exit 2  red-first: ERROR (baseline docker-smoke failed)
+#   exit 1  red-first: GREEN — CHECK passed
+#   exit 2  red-first: ERROR (baseline CHECK failed)
 #           red-first: ERROR (EXPECT is in the green baseline's output)
-#           red-first: ERROR (docker-smoke failed without EXPECT)
+#           red-first: ERROR (CHECK failed without EXPECT)
 #           each with the last 20 shown lines above it, nothing applied after the first two;
 #           also the errors of tests: a refusal (dirty tree), an export or a patch that
 #           failed, and an export whose tree is not HEAD's
@@ -87,7 +94,7 @@ export LC_ALL=C
 
 usage() {
   echo "usage: red-first.sh --tests \"IDS\" [--base REV --files \"PATHS\"] [--patch FILE]" >&2
-  echo "       red-first.sh --check docker-smoke --expect \"TEXT\" [--base REV --files \"PATHS\"] [--patch FILE]" >&2
+  echo "       red-first.sh --check docker-smoke|check --expect \"TEXT\" [--base REV --files \"PATHS\"] [--patch FILE]" >&2
   echo "  exactly one of --tests and --check; --expect goes with --check and only with it" >&2
   echo "  one of --base or --patch is required; --files needs --base" >&2
   exit 64
@@ -117,7 +124,11 @@ read -r -a selection <<< "$tests"
 if [ -n "$tests" ] && [ -n "$check" ]; then usage; fi
 if [ -z "$tests" ] && [ -z "$check" ]; then usage; fi
 if [ -n "$check" ]; then
-  if [ "$check" != docker-smoke ] || [ -z "$expect" ]; then usage; fi
+  case "$check" in
+    docker-smoke | check) ;;
+    *) usage ;;
+  esac
+  if [ -z "$expect" ]; then usage; fi
   case "$expect" in
     *$'\n'*) usage ;;
   esac
@@ -285,7 +296,7 @@ add_forms "${TMPDIR:-/tmp}"
 add_forms "$root"
 add_forms "${HOME:-}"
 # EXPECT is matched against the output as shown, which scrub has changed, so a path in it
-# could never match and the run would end in ERROR after two builds. It is refused here,
+# could never match and the run would end in ERROR after two runs. It is refused here,
 # before anything is exported, and not echoed: it holds the path.
 if [ -n "$check" ] && [ "$(printf '%s\n' "$expect" | scrub)" != "$expect" ]; then
   fail "EXPECT holds an absolute path, which the output shows as <path>: write it as <path>"
@@ -343,12 +354,16 @@ if [ -n "$check" ]; then
   check_env=("PATH=${PATH:-}" "HOME=${HOME:-}" "TMPDIR=${TMPDIR:-/tmp}" "LC_ALL=C")
   # The log of bounded runs is where the caller's runs go, not only where HOME puts it.
   if [ -n "${XDG_STATE_HOME:-}" ]; then check_env+=("XDG_STATE_HOME=$XDG_STATE_HOME"); fi
-  names=$(compgen -e DOCKER_ || true)
-  while IFS= read -r name; do
-    if [ -n "$name" ]; then check_env+=("$name=${!name}"); fi
-  done <<< "$names"
+  # Only docker-smoke asks docker.
+  if [ "$check" = docker-smoke ]; then
+    names=$(compgen -e DOCKER_ || true)
+    while IFS= read -r name; do
+      if [ -n "$name" ]; then check_env+=("$name=${!name}"); fi
+    done <<< "$names"
+  fi
 
-  # The export as a commit: the check builds the image from the export's own HEAD.
+  # The export as a commit: docker-smoke builds the image from the export's own HEAD, and
+  # check's lint lists the tracked *.sh through git.
   commit_export() {
     local rc=0
     {
@@ -363,12 +378,17 @@ if [ -n "$check" ]; then
   }
 
   # The check in the export: its output is in $out, scrubbed in $shown, its exit code in rc,
-  # and the image it built is gone. The tag is the run's, the same for both runs, and is only
-  # taken here, so that a run that never gets this far asks docker nothing.
+  # and the image docker-smoke built is gone. The tag is the run's, the same for both runs, and
+  # is only taken here, so that a run that never gets this far asks docker nothing; check takes
+  # none, so it never does.
   run_check() {
+    local goal=("$check")
     rc=0
-    if [ -z "$image" ]; then image=gora-red-first:$$-$(date +%s); fi
-    run_to "$out" env -i "${check_env[@]}" make -C "$export_dir" docker-smoke IMAGE="$image" || rc=$?
+    if [ "$check" = docker-smoke ]; then
+      if [ -z "$image" ]; then image=gora-red-first:$$-$(date +%s); fi
+      goal+=("IMAGE=$image")
+    fi
+    run_to "$out" env -i "${check_env[@]}" make -C "$export_dir" "${goal[@]}" || rc=$?
     scrub < "$out" > "$shown"
     remove_image
   }

@@ -161,18 +161,21 @@ what it manages. "Release when it's ready."
    is `scripts/gate/red-first.sh`, tested by `tests/unit/test_red_first.py`.
 
    A defect in what the image build reads (the Dockerfile, the base it starts from, the rest of
-   the build context) reaches no test, and `make docker-build` builds committed `HEAD`, so it
-   has a mode of its own: `make red-first CHECK=docker-smoke EXPECT="<text>"`, with the same
-   `BASE`/`FILES` or `PATCH`. Exactly one of `TESTS` and `CHECK`; `CHECK` accepts
-   `docker-smoke` only; `EXPECT` is required with `CHECK` and refused without it; anything
-   else is exit 64. The export of `HEAD` is committed (a fixed author, no hook, no signing)
-   and its tree must be `HEAD`'s. The check is the export's own `make docker-smoke` under
-   `env -i`, with only `PATH`, `HOME`, `TMPDIR`, `LC_ALL` and the caller's `DOCKER_*`
-   variables, so no make variable of the caller reaches it and it builds on the native
-   platform. First as `HEAD` has it: the baseline must exit 0 and must not print `EXPECT`,
-   else a failure that printed it would prove nothing, and nothing is applied. Then the
-   change is applied, the export is committed again and `docker-smoke` runs again; a kill is
-   a second run that exits non-zero and whose output holds `EXPECT` as a fixed string.
+   the build context) reaches no test, and `make docker-build` builds committed `HEAD`; a
+   source check (ruff, the format, mypy, shellcheck) is no test either. Both have a mode of
+   their own: `make red-first CHECK=docker-smoke EXPECT="<text>"` or `make red-first
+   CHECK=check EXPECT="<text>"`, with the same `BASE`/`FILES` or `PATCH`. Exactly one of
+   `TESTS` and `CHECK`; `CHECK` accepts `docker-smoke` and `check`; `EXPECT` is required with
+   `CHECK` and refused without it; anything else is exit 64. The export of `HEAD` is committed
+   (a fixed author, no hook, no signing) and its tree must be `HEAD`'s. The check is the
+   export's own `make docker-smoke`, or its own `make check`, under `env -i`, with only
+   `PATH`, `HOME`, `TMPDIR`, `LC_ALL` and `XDG_STATE_HOME` when set; the caller's `DOCKER_*`
+   variables reach `docker-smoke` only. So no make variable of the caller reaches it, and
+   `docker-smoke` builds on the native platform. First as `HEAD` has it: the baseline must
+   exit 0 and must not print `EXPECT`, else a failure that printed it would prove nothing, and
+   nothing is applied. Then the change is applied, the export is committed again and the check
+   runs again; a kill is a second run that exits non-zero and whose output holds `EXPECT` as a
+   fixed string.
    `EXPECT` is matched against the output as shown, after `scrub`, so an absolute path in it
    is written `<path>`, and an `EXPECT` that names one is refused (exit 64); how it is
    chosen, and why, is ADR-016 rule 1. The last `red-first:` line: `red-first: docker-smoke failed, as
@@ -181,9 +184,12 @@ what it manages. "Release when it's ready."
    (exit 2) is `baseline docker-smoke failed`, `EXPECT is in the green baseline's output` or
    `docker-smoke failed without EXPECT` (a failed pull or a refused network is not the
    defect), each with the last 20 lines above it, or a refusal, an export or a patch that
-   failed. No verdict prints an exit code: `make` ends every failed recipe with its own exit
-   2, and what failed is in the lines above. The run's image is removed on every exit, INT
-   and TERM included. This mode syncs no environment.
+   failed. The verdict lines of `check` are the same, with `check` in place of
+   `docker-smoke`. No verdict prints an exit code: `make` ends every failed recipe with its
+   own exit 2, and what failed is in the lines above. The image of a `docker-smoke` run is
+   removed on every exit, INT and TERM included; `check` builds none and asks docker nothing.
+   red-first syncs nothing itself in either check, and `check` syncs the check group through
+   its own `sync` step.
 5. **Test the real thing, not a proxy.** Supply chain verified by `cosign verify` /
    attestation checks in CI, never assumed. The release pipeline self-verifies its own
    artifact (signature + SBOM + provenance) before it is trusted: `build.yml`'s temporary job
@@ -376,8 +382,8 @@ what it manages. "Release when it's ready."
      the early sign. An outer limit is above the limits it contains, so that the inner one
      ends a hung run first: `VERIFY_EXPORT_TIMEOUT` above `FULL_TIMEOUT`,
      `VERIFY_LINUX_TIMEOUT` above `BEHAVIOUR_TIMEOUT`, `RED_FIRST_TIMEOUT` above
-     `DOCKER_BUILD_TIMEOUT`, and CI's `check` and `test` jobs above `CHECK_TIMEOUT` and
-     `BEHAVIOUR_TIMEOUT`. `tests/unit/test_limits.py` reads the Makefile and the workflows and
+     `DOCKER_BUILD_TIMEOUT` and `CHECK_TIMEOUT`, and CI's `check` and `test` jobs above
+     `CHECK_TIMEOUT` and `BEHAVIOUR_TIMEOUT`. `tests/unit/test_limits.py` reads the Makefile and the workflows and
      holds three things: every job of every workflow has a `timeout-minutes`; each outer limit
      is above the limits it contains; every bounded run of the Makefile is named by its limit
      through the two macros, and every limit of the Makefile bounds a run. Each is shown red on
