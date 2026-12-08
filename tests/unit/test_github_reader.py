@@ -20,7 +20,7 @@ import pytest
 from gora.adapters import egress
 from gora.adapters.github import GitHubError, GitHubReader, reader
 from gora.domain.release.tags import RecordError, Tag, recorded
-from gora.services.code_host import CodeHost
+from gora.services.ports.code_host import CodeHost
 from tests.audit_fakes import Chunks, intercept_transport, mock_transport
 from tests.unit.test_identifiers import INVALID_REPOS
 

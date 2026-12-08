@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
-from gora.adapters.ghcr import GhcrTagger, RegistryError
-from gora.adapters.git import GitError, GitRepository
+from gora.adapters.ghcr import GhcrTagger
+from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
 from gora.domain.release.candidates import L10_OLDER, RefusedError
@@ -44,6 +44,8 @@ from gora.services.candidacy import (
 )
 from gora.services.changes import LAYOUT, RegisteredCandidate
 from gora.services.evidence import DOES_NOT_VERIFY, IS_MISSING
+from gora.services.ports.git_history import GitError
+from gora.services.ports.registry import TAG_MOVED, RegistryError, RegistryTagger
 from gora.services.registration import (
     GITHUB_BUILDER,
     KEY_BUILDER,
@@ -58,7 +60,6 @@ from gora.services.registration import (
     RegistrationError,
     RegistryTagError,
 )
-from gora.services.registry import TAG_MOVED, RegistryTagger
 from tests.integration.test_changes import (
     DIGEST,
     POLICY,
@@ -156,8 +157,7 @@ def go(
         digest=digest,
         head=head,
         host=host,
-        root=history.root,
-        git=GIT,
+        open_clone=lambda: GitRepository(history.root, git=GIT),
         registry=images,
         verifier=verifier or RefusingVerifier(),
         writer=writer,
@@ -860,8 +860,7 @@ def test_a_writer_without_a_tagger_or_a_tagger_without_a_writer_is_a_value_error
             digest=DIGEST,
             head=None,
             host=host,
-            root=history.root,
-            git=GIT,
+            open_clone=lambda: GitRepository(history.root, git=GIT),
             registry=images,
             verifier=RefusingVerifier(),
             writer=writer if given == "writer" else None,

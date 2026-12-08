@@ -6,10 +6,10 @@ The one implementation the CLI calls and the API will, with the sequencing in on
 (ADR-008). Registration's write is permanent, since an rc tag never moves (L10). The dry run, a
 call with no writer and no tagger, computes the whole registration, the version, the tag and
 its message, and writes nothing. With a writer, a registration of outcome ``create`` writes the
-rc tag on the commit, with that message, through the port ``TagWriter`` this module owns (as
-``CodeHost`` and ``Registry`` are their consumers'), then the registry tag ``X.Y.Z-rc``, the
-version with no prefix, on the digest, through the port ``RegistryTagger``
-(``gora.services.registry``), and answers ``registered``. The git tag and the digest are the
+rc tag on the commit, with that message, through the port ``TagWriter``
+(``gora.services.ports.tag_writer``), then the registry tag ``X.Y.Z-rc``, the version with no
+prefix, on the digest, through the port ``RegistryTagger``
+(``gora.services.ports.registry``), and answers ``registered``. The git tag and the digest are the
 source of truth, and a registry tag is a pointer that GORA writes check-then-act and never
 moves (ADR-024 section 2). GORA's verification summary of the evidence check is computed by
 ``gora summary`` (``gora.services.summary``), not here; ``attest.yml`` signs and pushes it
@@ -80,16 +80,12 @@ a writer given without a tagger or a tagger without a writer, is a ``ValueError`
 checks every value before it calls.
 """
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from gora.adapters.ghcr import RegistryError
-from gora.adapters.git import GitRepository
-from gora.adapters.github import TagExistsError
 from gora.audit.logger import AuditLogger
 from gora.domain.evidence.index import REVISION, platform_manifests
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
@@ -99,7 +95,6 @@ from gora.domain.release.tags import (
     MAX_TAG_NAME,
     NOT_A_VERSION_TAG,
     RecordError,
-    Tag,
     is_version_tag,
     rc_tag,
     rc_tag_message,
@@ -127,9 +122,17 @@ from gora.services.candidacy import (
     standing,
 )
 from gora.services.changes import BRANCH, LAYOUT, RegisteredCandidate
-from gora.services.code_host import CodeHost
-from gora.services.evidence import BundleVerifier, verify_candidate
-from gora.services.registry import Registry, RegistryTagger, RegistryTagMovedError
+from gora.services.evidence import verify_candidate
+from gora.services.ports.bundle_verifier import BundleVerifier
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitHistory
+from gora.services.ports.registry import (
+    Registry,
+    RegistryError,
+    RegistryTagger,
+    RegistryTagMovedError,
+)
+from gora.services.ports.tag_writer import TagExistsError, TagWriter
 
 NOT_DECLARED = "the artifact is not declared in the release files at the head"
 KEY_BUILDER = (
@@ -179,26 +182,6 @@ class RegistryTagError(RegistrationError):
     every failure but a moved tag, that the registration asked again completes it."""
 
 
-class TagWriter(Protocol):
-    """The one write of registration: an annotated version tag on a commit (ADR-006).
-
-    The contract every adapter keeps:
-
-    - **Exactly what it is given.** The name, the commit and the message are the caller's, and
-      the adapter writes them as they are; the order of tags and the version are never its own.
-    - **Check-then-act, never a move.** It reads the tag first: found with this commit and this
-      message, it writes nothing and returns it; found with another, it raises
-      ``TagExistsError`` (L10); absent, it writes it. A write is never retried.
-    - **Audited.** Every call that passes the caller's checks records its own events, with no
-      message and no token in them.
-    - **A caller's mistake is a ``ValueError``,** raised before any request.
-    """
-
-    def create_tag(self, name: str, commit: str, message: str) -> Tag:
-        """The tag ``name`` on ``commit`` with ``message``, made by this call or found made so."""
-        ...
-
-
 def _version_tag(value: str) -> str:
     if not is_version_tag(value):
         raise ValueError(NOT_A_VERSION_TAG)
@@ -246,8 +229,7 @@ def register(
     digest: str,
     head: str | None,
     host: CodeHost,
-    root: str | os.PathLike[str],
-    git: str,
+    open_clone: Callable[[], GitHistory],
     registry: Callable[[str], Registry],
     verifier: BundleVerifier,
     writer: TagWriter | None = None,
@@ -255,8 +237,8 @@ def register(
     tagger: Callable[[str], RegistryTagger] | None = None,
 ) -> Registration:
     """The registration of the build of ``artifact`` at ``digest``, for the project ``project``,
-    which is also its source: ``host`` is its code host, ``root`` its full local clone and
-    ``git`` the absolute name of the git to run. ``head`` is the head of ``main`` to judge at,
+    which is also its source: ``host`` is its code host and ``open_clone`` opens its full local
+    clone. ``head`` is the head of ``main`` to judge at,
     a full object name the caller has, or None for the host's.
 
     With no ``writer`` and no ``tagger`` it is the dry run, and nothing is written. With both,
@@ -273,7 +255,7 @@ def register(
             raise ValueError(f"{what} {grammar.rule}")
     if head is not None and not SOURCE_COMMIT.is_valid(head):
         raise ValueError(f"head {SOURCE_COMMIT.rule}")
-    clone = GitRepository(root, git=git)
+    clone = open_clone()
     if head is None:
         head = host.branch_head(BRANCH)
 
@@ -429,7 +411,7 @@ class Declared:
     policy: v1alpha1.Policy
 
 
-def declared_at(clone: GitRepository, head: str, *, project: str, artifact: str) -> Declared:
+def declared_at(clone: GitHistory, head: str, *, project: str, artifact: str) -> Declared:
     """Step 2: the release files at ``head`` loaded as one tree (``InvalidReleaseTreeError``
     otherwise), the artifact declared there and its source the project: an artifact that is not
     declared, and the separate shape, are refused by name. ``gora summary`` takes the same step

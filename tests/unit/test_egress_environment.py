@@ -32,12 +32,14 @@ import pytest
 import trustme
 from pydantic import SecretStr
 
-from gora.adapters.ghcr import GhcrRegistry, RegistryError
+from gora.adapters.ghcr import GhcrRegistry
 from gora.adapters.github import GitHubAdapter, GitHubError, GitHubReader
 from gora.adapters.github._http import HttpCore
-from gora.adapters.slack import SlackAdapter, SlackError
+from gora.adapters.slack import SlackAdapter
 from gora.config.settings import Settings
 from gora.domain.notification import Notification, Span
+from gora.services.ports.registry import RegistryError
+from gora.services.ports.slack_poster import SlackError
 
 REPO = "gora-tools/gora"
 SENTINEL = "ghs_-fake-sentinel-egress-1"

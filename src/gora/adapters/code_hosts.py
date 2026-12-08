@@ -10,11 +10,11 @@ module names.
 ``check_repository`` is the one check of a full name: the host's entry and its grammar, with no
 setting read and no request made. ``code_host`` takes a full name and the settings, checks the
 name, and returns the port (``CodeHost``). ``tag_writer`` does the same for registration's one
-write, the port ``TagWriter`` (``gora.services.registration``), from a mapping of its own whose
+write, the port ``TagWriter`` (``gora.services.ports.tag_writer``), from a mapping of its own whose
 hosts are those of ``CODE_HOSTS`` (a test holds the two equal): for ``github.com`` it is the
 writer, ``GitHubAdapter``, given the audit logger its events go to. ``promotion_host`` does the
 same for the stage loop's reads and writes, the port ``PromotionHost``
-(``gora.services.reconcile``), from a third mapping. A caller's error is a
+(``gora.services.ports.promotion_host``), from a third mapping. A caller's error is a
 ``ValueError`` before any request: a host with no entry, which is named through
 ``gora.text.visible`` (an empty host, and one too long to name, have their own words), a full
 name its host's grammar refuses, an empty setting, or a token the GitHub core refuses (a token
@@ -31,9 +31,9 @@ from gora.adapters.github import GitHubAdapter, GitHubReader
 from gora.audit.logger import AuditLogger
 from gora.config.settings import Settings
 from gora.domain.release.identifiers import SOURCE_REPOSITORY, Grammar
-from gora.services.code_host import CodeHost
-from gora.services.reconcile import PromotionHost
-from gora.services.registration import TagWriter
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.promotion_host import PromotionHost
+from gora.services.ports.tag_writer import TagWriter
 from gora.text import visible
 
 GITHUB_VAR = "GORA_GITHUB_TOKEN"

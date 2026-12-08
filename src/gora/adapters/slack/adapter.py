@@ -28,11 +28,11 @@ and Slack's size limits.
 from typing import Any
 
 import httpx2
-from pydantic import BaseModel
 
 from gora.adapters import egress
 from gora.audit.logger import AuditLogger
 from gora.domain.notification import Notification, Span
+from gora.services.ports.slack_poster import SlackError, SlackMessage
 
 SLACK_API = "https://slack.com/api"
 POST_MESSAGE = "/chat.postMessage"
@@ -57,17 +57,6 @@ _STYLE: dict[str, dict[str, bool] | None] = {
 NOT_AN_OBJECT = "the body is not a JSON object"
 NOT_A_BOOLEAN = "ok is not a JSON boolean"
 NOT_SAFE_TEXT = "channel and ts are not printable ASCII of at most 64 characters"
-
-
-class SlackMessage(BaseModel):
-    """A posted Slack message (channel + timestamp id)."""
-
-    channel: str
-    ts: str
-
-
-class SlackError(RuntimeError):
-    """A Slack API call failed: a refused request or answer, or a 200 that is not ``ok: true``."""
 
 
 _SLACK = egress.Host(

@@ -14,8 +14,9 @@ import httpx2
 import pytest
 
 from gora.adapters import egress
-from gora.adapters.slack import SlackAdapter, SlackError
+from gora.adapters.slack import SlackAdapter
 from gora.domain.notification import Notification, Span
+from gora.services.ports.slack_poster import SlackError
 from tests.audit_fakes import Chunks, mock_transport
 from tests.unit.test_github_reader import EMPTY_DEFLATE_BLOCK, Clock, pulled_at_most
 

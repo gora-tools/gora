@@ -31,8 +31,7 @@ import pytest
 import yaml
 
 import gora
-from gora.adapters.ghcr import RegistryError
-from gora.adapters.sigstore import Signed, SigstoreVerifier
+from gora.adapters.sigstore import SigstoreVerifier
 from gora.domain.evidence import attestations, summary
 from gora.domain.evidence import certificate as cert
 from gora.domain.evidence.provenance import (
@@ -44,7 +43,9 @@ from gora.domain.evidence.provenance import (
 )
 from gora.domain.release_repository.v1alpha1 import IdentitySigner, KeySigner, Policy
 from gora.services import evidence, registration
-from gora.services.evidence import BundleVerifier, VerifiedCandidate, verify_candidate
+from gora.services.evidence import VerifiedCandidate, verify_candidate
+from gora.services.ports.bundle_verifier import BundleVerifier, Signed
+from gora.services.ports.registry import RegistryError
 from tests.registration_fakes import AttesterVerifier, attester_certificate, summary_statement
 from tests.unit import test_provenance as foreign
 from tests.unit import test_provenance_own_build as own

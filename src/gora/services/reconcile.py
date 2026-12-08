@@ -77,26 +77,14 @@ the CLI passes the adapters and a test its fakes. A caller's error is a ``ValueE
 read.
 """
 
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gora.adapters.git import GitRepository
-from gora.adapters.github import (
-    AutoMerge,
-    BranchRules,
-    ClosedPullRequest,
-    Comparison,
-    CreatedCommit,
-    PullRequest,
-    Status,
-)
-from gora.adapters.slack import SlackError
 from gora.audit.logger import AuditLogger
 from gora.domain.evidence.provenance import EvidenceError
 from gora.domain.release import holding, promotion
@@ -115,11 +103,19 @@ from gora.domain.release_repository.tree import (
 )
 from gora.services.candidacy import SEPARATE_SHAPE, check_first_parent
 from gora.services.changes import BRANCH, LAYOUT
-from gora.services.code_host import CodeHost
-from gora.services.evidence import BundleVerifier
 from gora.services.notifier import Notifier
+from gora.services.ports.bundle_verifier import BundleVerifier
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitHistory
+from gora.services.ports.promotion_host import (
+    AutoMerge,
+    BranchRules,
+    PromotionHost,
+    PullRequest,
+)
+from gora.services.ports.registry import Registry
+from gora.services.ports.slack_poster import SlackError
 from gora.services.registration import Declared, RegistrationError
-from gora.services.registry import Registry
 from gora.services.summary import SummaryError, check_evidence
 
 MERGE_QUEUE = "the merge-queue mode is not built (ADR-023 section 12): the host has a merge queue"
@@ -169,35 +165,6 @@ STATUS_DESCRIPTION = {
 # ``<stage>/<artifact>/<name>`` (ADR-024 section 3).
 _PRINTABLE = re.compile(r"[\x20-\x7e]*")
 MAX_CONTEXT = 255
-
-
-class PromotionHost(Protocol):
-    """What the loop needs of the code host beyond ``CodeHost``: its own reads and its writes.
-
-    The contract every adapter keeps: no merge operation (L15), writes only on ``gora/`` branches,
-    pull requests, statuses and auto-merge, and each write audited. A caller's mistake is a
-    ``ValueError`` before any request; everything the host answers is checked against what was
-    asked.
-    """
-
-    def branch_rules(self, branch: str) -> BranchRules: ...
-    def commit_tree(self, commit: str) -> str: ...
-    def compare(self, base: str, head: str) -> Comparison: ...
-    def file_at(self, path: str, ref: str) -> str: ...
-    def commit_statuses(self, commit: str, *, complete: bool = False) -> tuple[Status, ...]: ...
-    def find_open_pull_request(self, head: str) -> PullRequest | None: ...
-    def get_pull_request_status(self, number: int) -> PullRequest: ...
-    def closed_pull_request(self, head: str) -> ClosedPullRequest | None: ...
-    def auto_merge(self, pull_request: PullRequest) -> AutoMerge | None: ...
-    def create_tree(self, base_tree: str, path: str, content: str) -> str: ...
-    def create_commit(self, message: str, tree: str, parent: str) -> CreatedCommit: ...
-    def write_branch(self, name: str, sha: str) -> Literal["created", "updated", "present"]: ...
-    def create_pull_request(self, head: str, base: str, title: str, body: str) -> PullRequest: ...
-    def post_status(
-        self, commit: str, state: Literal["pending", "success", "failure"], description: str
-    ) -> None: ...
-    def enable_auto_merge(self, pull_request: PullRequest, headline: str, body: str) -> None: ...
-    def close_pull_request(self, number: int, reason: str) -> Literal["closed", "present"]: ...
 
 
 class _Model(BaseModel):
@@ -286,7 +253,7 @@ class _Run:
     project: str
     tree: ReleaseTree
     policy: v1alpha1.Policy
-    clone: GitRepository
+    clone: GitHistory
     host: CodeHost
     promotions: PromotionHost
     registry: Callable[[str], Registry]
@@ -324,8 +291,7 @@ def reconcile(
     dry_run: bool,
     host: CodeHost,
     promotions: PromotionHost,
-    root: str | os.PathLike[str],
-    git: str,
+    open_clone: Callable[[], GitHistory],
     registry: Callable[[str], Registry],
     verifier: BundleVerifier,
     clock: Callable[[], datetime],
@@ -335,8 +301,8 @@ def reconcile(
     notifier: Notifier | None = None,
 ) -> Reconciliation:
     """One run of the stage loop for the project ``project``, which is also its source: ``host`` is
-    its code host, ``promotions`` the adapter that reads and writes its promotions, ``root`` its
-    full local clone and ``git`` the absolute name of the git to run.
+    its code host, ``promotions`` the adapter that reads and writes its promotions and
+    ``open_clone`` opens its full local clone.
 
     ``head`` is the commit of ``main`` whose merge is checked, a full object name the caller has
     (in CI, the pushed commit), or None; the release files are read at the host's head of ``main``
@@ -352,7 +318,7 @@ def reconcile(
             return _ignored()
     if not VERSION.is_valid(written_by):
         raise ValueError(f"written by {VERSION.rule}")
-    clone = GitRepository(root, git=git)
+    clone = open_clone()
     main_head = host.branch_head(BRANCH)
     tree = load_tree(
         [e for e in clone.entries(main_head, LAYOUT) if is_layout_path(e.path)],

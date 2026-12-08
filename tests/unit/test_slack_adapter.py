@@ -10,10 +10,11 @@ from typing import Any
 import httpx2
 import pytest
 
-from gora.adapters.slack import SlackAdapter, SlackError, SlackMessage
+from gora.adapters.slack import SlackAdapter
 from gora.adapters.slack import adapter as adapter_module
 from gora.audit.logger import AuditLogger
 from gora.domain.notification import Notification, Span
+from gora.services.ports.slack_poster import SlackError, SlackMessage
 from tests.audit_fakes import Chunks, intercept_transport, mock_transport
 
 

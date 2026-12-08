@@ -49,7 +49,6 @@ and changes the constant (ADR-005).
 
 import hashlib
 from collections.abc import Sequence
-from dataclasses import dataclass
 from importlib import resources
 
 from cryptography import x509
@@ -72,6 +71,7 @@ from sigstore.verify.policy import (
 from gora.adapters import egress
 from gora.domain.evidence.certificate import Certificate
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
+from gora.services.ports.bundle_verifier import Signed, SigstoreError
 
 PACKAGE = "gora.adapters.sigstore"
 TRUSTED_ROOT_FILE = "trusted_root.json"
@@ -93,18 +93,6 @@ NOT_ONE_URI = "the certificate's identity is not one URI"
 NOT_UTF8 = "an extension is not a UTF8String"
 ROOT_MISMATCH = "the pinned trusted root does not hash to its recorded sha256"
 ROOT_UNREADABLE = "the trusted root does not load"
-
-
-class SigstoreError(RuntimeError):
-    """A bundle, or the pinned trusted root, did not pass: the adapter's reason for the step."""
-
-
-@dataclass(frozen=True)
-class Signed:
-    """What a verified bundle signed: the DSSE payload, and its signing certificate's fields."""
-
-    payload: bytes
-    certificate: Certificate
 
 
 def _with_text(reason: str, error: Exception) -> str:

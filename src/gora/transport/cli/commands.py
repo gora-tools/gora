@@ -45,11 +45,11 @@ from typer._click.exceptions import NoSuchOption, UsageError
 from typer.core import TyperCommand, TyperGroup
 
 from gora.adapters.code_hosts import check_repository, code_host, promotion_host, tag_writer
-from gora.adapters.ghcr import RegistryError
-from gora.adapters.git import GitError
+from gora.adapters.git import GitRepository
 from gora.adapters.github import GitHubError
 from gora.adapters.registries import registry, registry_tagger
 from gora.adapters.sigstore import SigstoreVerifier
+from gora.adapters.slack import SlackAdapter
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, JournalPathError, attach, resolve_journal
 from gora.build_info import build_info
@@ -62,6 +62,8 @@ from gora.services import changes as service
 from gora.services import reconcile as loop
 from gora.services import registration, summary
 from gora.services.notifier import build_notifier
+from gora.services.ports.git_history import GitError
+from gora.services.ports.registry import RegistryError
 from gora.text import visible
 
 NO_PROJECT = "no project: pass -p/--project, or set GORA_PROJECT"
@@ -344,6 +346,7 @@ def changes_command(
     except ValueError as error:
         # code_host's message is value-free but for a host it has already made visible.
         raise _ShownUsageError(str(error), ctx) from None
+    root = os.getcwd()
     try:
         found = service.changes(
             project=project,
@@ -351,8 +354,7 @@ def changes_command(
             commit=commit,
             head=head,
             host=host,
-            root=os.getcwd(),
-            git=settings.git,
+            open_clone=lambda: GitRepository(root, git=settings.git),
         )
     except InvalidReleaseTreeError as error:
         for problem in error.problems:
@@ -486,6 +488,7 @@ def _register(
     except ValueError as error:
         # The factories' messages are value-free but for a host they have already made visible.
         raise _ShownUsageError(str(error), ctx) from None
+    root = os.getcwd()
     try:
         found = registration.register(
             project=project,
@@ -493,8 +496,7 @@ def _register(
             digest=digest,
             head=head,
             host=host,
-            root=os.getcwd(),
-            git=settings.git,
+            open_clone=lambda: GitRepository(root, git=settings.git),
             registry=registry,
             verifier=SigstoreVerifier(),
             writer=writer,
@@ -646,6 +648,7 @@ def summary_command(
     except ValueError as error:
         # code_host's message is value-free but for a host it has already made visible.
         raise _ShownUsageError(str(error), ctx) from None
+    root = os.getcwd()
     try:
         found = summary.summarize(
             project=project,
@@ -653,8 +656,7 @@ def summary_command(
             digest=digest,
             head=head,
             host=host,
-            root=os.getcwd(),
-            git=settings.git,
+            open_clone=lambda: GitRepository(root, git=settings.git),
             registry=registry,
             verifier=SigstoreVerifier(),
             clock=clock,
@@ -816,7 +818,8 @@ def _reconcile(
     except ValueError as error:
         # The factories' messages are value-free but for a host they have already made visible.
         raise _ShownUsageError(str(error), ctx) from None
-    notifier = None if dry_run else build_notifier(settings)
+    notifier = None if dry_run else build_notifier(settings, SlackAdapter)
+    root = os.getcwd()
     try:
         found = loop.reconcile(
             project=project,
@@ -825,8 +828,7 @@ def _reconcile(
             dry_run=dry_run,
             host=host,
             promotions=promotions,
-            root=os.getcwd(),
-            git=settings.git,
+            open_clone=lambda: GitRepository(root, git=settings.git),
             registry=registry,
             verifier=SigstoreVerifier(),
             clock=clock,

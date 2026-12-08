@@ -3,7 +3,7 @@ ADR-027 sections 6 and 7; L5, L7 and L9 of release-model section 10).
 
 Registration makes a tag only for a digest whose evidence is complete and verified, and
 "anything missing or unverifiable is a refusal" (ADR-018 section 4). This is that check, the one
-place that joins the registry port, the Sigstore adapter and the evidence rules. Its only result
+place that joins the registry port, the verifier's port and the evidence rules. Its only result
 is a ``VerifiedCandidate``, which nothing else makes.
 
 **The set** (ADR-018 section 2, amended 2026-10-03): for the index, a signature and provenance;
@@ -53,9 +53,7 @@ before it computes the rc tag's message, and writes nothing until the evidence p
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Protocol
 
-from gora.adapters.sigstore import Signed, SigstoreError
 from gora.domain.evidence import attestations, provenance
 from gora.domain.evidence.certificate import certificate_problems
 from gora.domain.evidence.index import REVISION, platform_manifests
@@ -67,7 +65,8 @@ from gora.domain.release_repository.v1alpha1 import (
     Problems,
     Signer,
 )
-from gora.services.registry import Registry
+from gora.services.ports.bundle_verifier import BundleVerifier, Signed, SigstoreError
+from gora.services.ports.registry import Registry
 
 SIGNATURE = "signature"
 PROVENANCE = "provenance"
@@ -103,16 +102,6 @@ MADE_ELSEWHERE = "only verify_candidate makes a VerifiedCandidate"
 
 # Held by this module alone: a test walks src/ and fails on a reference to it elsewhere.
 _SENTINEL = object()
-
-
-class BundleVerifier(Protocol):
-    """What this check needs of the adapter that verifies a Sigstore bundle: ``SigstoreVerifier``
-    keeps it. Owned here, by its consumer, as ``Registry`` is."""
-
-    def verify(self, bundle: bytes, *, signers: Sequence[IdentitySigner]) -> Signed:
-        """The payload ``bundle`` signed and its certificate's fields, once it verifies against
-        one of ``signers``; a ``SigstoreError`` otherwise."""
-        ...
 
 
 class VerifiedCandidate:

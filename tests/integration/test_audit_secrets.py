@@ -36,7 +36,7 @@ from typer.testing import CliRunner
 
 import gora
 import gora.transport.cli.commands as commands
-from gora.adapters.ghcr import GhcrTagger, RegistryError
+from gora.adapters.ghcr import GhcrTagger
 from gora.adapters.github import GitHubAdapter
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import Attached, attach, resolve_journal
@@ -45,8 +45,9 @@ from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.notification import Notification, Span
 from gora.domain.release import holding
 from gora.services import registration
+from gora.services.ports.registry import RegistryError, RegistryTagMovedError
+from gora.services.ports.tag_writer import TagWriter
 from gora.services.reconcile import record_holding, record_merge
-from gora.services.registry import RegistryTagMovedError
 from gora.transport.cli.commands import app
 from tests.audit_fakes import BASE_SHA, Remote, fail_writes, journal_events
 from tests.integration.test_changes import DIGEST, PROJECT
@@ -163,7 +164,7 @@ def register(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], st
     through the handler the test attached. The run returns what the command printed on both
     streams."""
 
-    def plan(*, writer: registration.TagWriter, audit: AuditLogger, **_: object) -> object:
+    def plan(*, writer: TagWriter, audit: AuditLogger, **_: object) -> object:
         return registration._write(PLANNED, prefix="", writer=writer, audit=audit)
 
     def run() -> str:

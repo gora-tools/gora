@@ -50,6 +50,7 @@ check = [
     "types-PyYAML>=6.0",
     "types-jsonschema>=4.26.0.20261006",
     "shellcheck-py>=0.10",
+    "import-linter>=2.17",
 ]
 # The build backend, one exact version locked with hashes like every other package. Every
 # `uv sync` that installs the project installs this group and builds the project with it,
@@ -110,6 +111,71 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "src/gora/domain/**/*.py" = ["TCH001", "TCH003"]  # Pydantic models need runtime imports, not TYPE_CHECKING
+
+[tool.importlinter]
+root_package = "gora"
+exclude_type_checking_imports = false
+
+[[tool.importlinter.contracts]]
+name = "domain is independent"
+type = "forbidden"
+source_modules = ["gora.domain"]
+forbidden_modules = [
+    "gora.adapters",
+    "gora.api",
+    "gora.audit",
+    "gora.build_info",
+    "gora.config",
+    "gora.main",
+    "gora.services",
+    "gora.text",
+    "gora.transport",
+]
+
+[[tool.importlinter.contracts]]
+name = "services import no adapter"
+type = "forbidden"
+source_modules = ["gora.services"]
+forbidden_modules = ["gora.adapters", "gora.transport", "gora.api"]
+
+[[tool.importlinter.contracts]]
+name = "scenarios above ports"
+type = "layers"
+containers = ["gora.services"]
+layers = [
+    "candidacy : changes : evidence : notifier : reconcile : registration : summary",
+    "ports",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "ports import only the domain"
+type = "forbidden"
+source_modules = ["gora.services.ports"]
+forbidden_modules = [
+    "gora.adapters",
+    "gora.api",
+    "gora.audit",
+    "gora.build_info",
+    "gora.config",
+    "gora.main",
+    "gora.text",
+    "gora.transport",
+]
+
+[[tool.importlinter.contracts]]
+name = "adapters import no scenario"
+type = "forbidden"
+source_modules = ["gora.adapters"]
+forbidden_modules = [
+    "gora.services.candidacy",
+    "gora.services.changes",
+    "gora.services.evidence",
+    "gora.services.notifier",
+    "gora.services.reconcile",
+    "gora.services.registration",
+    "gora.services.summary",
+]
 
 [tool.mypy]
 python_version = "3.12"

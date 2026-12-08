@@ -18,12 +18,12 @@ import pytest
 from typer.testing import CliRunner
 
 import gora.transport.cli.commands as commands
-from gora.adapters.slack import SlackError
 from gora.audit.logger import AuditLogger
 from gora.config.settings import Settings, get_settings
 from gora.services import reconcile as loop
 from gora.services import summary as summary_service
 from gora.services.notifier import Notifier
+from gora.services.ports.slack_poster import SlackError
 from gora.transport.cli.commands import NO_VERSION, app
 from tests.audit_fakes import fail_writes, journal_events
 from tests.integration.test_changes import PROJECT
@@ -87,7 +87,7 @@ class Gora:
         self.monkeypatch.setattr(
             commands, "SigstoreVerifier", lambda: AttesterVerifier(ATTESTER, dict(world.summaries))
         )
-        self.monkeypatch.setattr(commands, "build_notifier", lambda settings: self.notifier)
+        self.monkeypatch.setattr(commands, "build_notifier", lambda settings, poster: self.notifier)
         return self.real(*args, project=project, cwd=cwd)
 
     def real(self, *args: str, project: str | None = PROJECT, cwd: Path | None = None) -> Run:
@@ -356,7 +356,7 @@ def test_an_unverified_commit_exits_one_after_the_answer_and_the_journal(
 
 
 def test_an_auto_merge_that_reads_back_otherwise_exits_one(gora: Gora, world: World) -> None:
-    from gora.adapters.github import AutoMerge
+    from gora.services.ports.promotion_host import AutoMerge
 
     world.promotions.reads_back = AutoMerge(merge_method="MERGE", headline="h", body="b")
 

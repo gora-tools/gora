@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from gora.adapters.git import GitRepository
-from gora.adapters.sigstore import Signed
 from gora.domain.evidence import attestations, summary
 from gora.domain.evidence import certificate as cert
 from gora.domain.evidence.provenance import (
@@ -37,6 +36,7 @@ from gora.domain.release.identifiers import DIGEST as DIGEST_GRAMMAR
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
 from gora.services import summary as service
 from gora.services.evidence import IS_MISSING
+from gora.services.ports.bundle_verifier import Signed
 from gora.services.registration import NOT_DECLARED, RegistrationError, declared_at
 from gora.services.summary import (
     GITHUB_ATTESTER,
@@ -397,8 +397,7 @@ def go(
         digest=DIGEST,
         head=head,
         host=host or FakeHost(c[7], repository_id=REPOSITORY_ID),
-        root=history.root,
-        git=GIT,
+        open_clone=lambda: GitRepository(history.root, git=GIT),
         registry=images
         or Images(FakeRegistry({DIGEST: index_bytes(c[3])}, {DIGEST: attached or []})),
         verifier=verifier if verifier is not None else AttesterVerifier(ATTESTER, {}),
@@ -675,8 +674,7 @@ def test_an_artifact_that_is_not_declared_is_refused(
             digest=DIGEST,
             head=None,
             host=FakeHost(c[7]),
-            root=history.root,
-            git=GIT,
+            open_clone=lambda: GitRepository(history.root, git=GIT),
             registry=Images(FakeRegistry({})),
             verifier=RefusingVerifier(),
             clock=lambda: NOW,
@@ -701,8 +699,8 @@ def test_a_value_outside_its_grammar_is_refused_before_any_read(
         "digest": DIGEST,
         "head": None,
         "host": host,
-        "root": tmp_path,  # no clone: a read would fail
-        "git": GIT,
+        # no clone: a read would fail
+        "open_clone": lambda: GitRepository(tmp_path, git=GIT),
         "registry": Images(FakeRegistry({})),
         "verifier": RefusingVerifier(),
         "clock": lambda: NOW,

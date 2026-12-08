@@ -33,7 +33,7 @@ from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.adapters.github._http import NOT_INSTALLATION
 from gora.adapters.registries import NO_REGISTRY_TOKEN
-from gora.adapters.sigstore import Signed, SigstoreVerifier
+from gora.adapters.sigstore import SigstoreVerifier
 from gora.api.schemas import schema
 from gora.audit.logger import AuditLogger
 from gora.audit.sink import NON_BLOCKING
@@ -45,6 +45,8 @@ from gora.domain.release_repository import canonical, v1alpha1
 from gora.domain.release_repository.tree import is_layout_path, load_tree
 from gora.services import registration
 from gora.services.changes import LAYOUT
+from gora.services.ports.bundle_verifier import Signed
+from gora.services.ports.tag_writer import TagWriter
 from gora.services.registration import (
     L9_REVISION,
     L10_OTHER_DIGEST,
@@ -167,7 +169,7 @@ class Gora:
 
         def writes(
             repository: str, settings: Settings, *, audit: AuditLogger, **_: object
-        ) -> registration.TagWriter:
+        ) -> TagWriter:
             self.writers.append(repository)
             self.audits.append(audit)
             if isinstance(writer, FakeGitHub):

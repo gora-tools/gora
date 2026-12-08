@@ -34,7 +34,6 @@ Built for ``S == R`` as ``gora register`` is, and sequenced as it is, through it
 """
 
 import hashlib
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,8 +41,6 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from gora.adapters.git import GitRepository
-from gora.adapters.sigstore import SigstoreError
 from gora.domain.evidence import summary
 from gora.domain.evidence.attestations import summary_problems
 from gora.domain.evidence.provenance import BuildLevel
@@ -59,8 +56,11 @@ from gora.domain.release_repository.v1alpha1 import (
     SourceRepository,
 )
 from gora.services.changes import BRANCH
-from gora.services.code_host import CodeHost
-from gora.services.evidence import BundleVerifier, verify_candidate
+from gora.services.evidence import verify_candidate
+from gora.services.ports.bundle_verifier import BundleVerifier, SigstoreError
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitHistory
+from gora.services.ports.registry import Registry
 from gora.services.registration import (
     Declared,
     RegistrationError,
@@ -68,7 +68,6 @@ from gora.services.registration import (
     declared_at,
     index_commit,
 )
-from gora.services.registry import Registry
 
 ONE_ATTESTER = (
     "the policy names more than one attester: choosing among attesters is decided, not built "
@@ -140,15 +139,14 @@ def summarize(
     digest: str,
     head: str | None,
     host: CodeHost,
-    root: str | os.PathLike[str],
-    git: str,
+    open_clone: Callable[[], GitHistory],
     registry: Callable[[str], Registry],
     verifier: BundleVerifier,
     clock: Callable[[], datetime],
 ) -> Summary:
     """The verification summary of the evidence check of ``artifact`` at ``digest``, for the
-    project ``project``, which is also its source: ``host`` is its code host, ``root`` its full
-    local clone and ``git`` the absolute name of the git to run. ``head`` is the head of ``main``
+    project ``project``, which is also its source: ``host`` is its code host and ``open_clone``
+    opens its full local clone. ``head`` is the head of ``main``
     whose release files are read, a full object name the caller has, or None for the host's.
     ``clock`` gives the time of the computation, aware of its zone."""
     for grammar, what, value in ((NAME, "artifact", artifact), (DIGEST, "digest", digest)):
@@ -156,7 +154,7 @@ def summarize(
             raise ValueError(f"{what} {grammar.rule}")
     if head is not None and not SOURCE_COMMIT.is_valid(head):
         raise ValueError(f"head {SOURCE_COMMIT.rule}")
-    clone = GitRepository(root, git=git)
+    clone = open_clone()
     if head is None:
         head = host.branch_head(BRANCH)
 

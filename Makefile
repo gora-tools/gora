@@ -77,7 +77,7 @@ SHA256 := { sha256sum 2> /dev/null || shasum -a 256; } | cut -d' ' -f1
 REVISION ?= $(eval REVISION := $$(shell git rev-parse HEAD 2>/dev/null))$(REVISION)
 # Every distribution the dependency groups of pyproject.toml name; image-smoke fails if the
 # image carries one. tests/unit/test_build_pins.py holds the two lists equal.
-GROUP_TOOLS := pytest pytest-cov pytest-timeout jsonschema pyyaml trustme ruff mypy types-PyYAML types-jsonschema shellcheck-py hatchling
+GROUP_TOOLS := pytest pytest-cov pytest-timeout jsonschema pyyaml trustme ruff mypy types-PyYAML types-jsonschema shellcheck-py import-linter hatchling
 # The build backend's exact version, from pyproject.toml's group `build` (TESTING rule 3);
 # image-smoke checks that it built the wheel in the image. Read once.
 BUILD_BACKEND = $(eval BUILD_BACKEND := $$(shell sed -n 's/^ *"hatchling==\([0-9.]*\)".*/\1/p' pyproject.toml))$(BUILD_BACKEND)
@@ -101,12 +101,13 @@ sync-test: ## Install uv.lock exactly, all extras, the test group and the build 
 sync-run: ## Install uv.lock exactly as the release image installs it: no extras, no test or check group
 	uv sync --locked --no-default-groups --group build --no-build-isolation-package gora
 
-lint: ## Lint (check mode, no cache): ruff, and shellcheck on every tracked *.sh
+lint: ## Lint (check mode, no cache): ruff, shellcheck on every tracked *.sh, and import-linter
 	$(UV_RUN) ruff check --no-cache src/ tests/ scripts/ .github/actions/
 	@n=$$(git ls-files '*.sh' | wc -l | tr -d ' '); \
 	if [ "$$n" -eq 0 ]; then echo "lint: git lists no *.sh file to check" >&2; exit 1; fi; \
 	echo "shellcheck --norc: $$n tracked *.sh"; \
 	git ls-files -z '*.sh' | xargs -0 $(UV_RUN) shellcheck --norc
+	$(UV_RUN) lint-imports --no-cache
 # --norc: no .shellcheckrc, in the tree or in a home directory, can switch a check off.
 
 format: ## Format code (writes; not a gate step)
@@ -225,7 +226,7 @@ red-first: ## Red-first proof (ADR-016 rule 1): TESTS, or CHECK=docker-smoke|che
 # which builds the image from the export, and CHECK=check EXPECT="<text>" the export's own
 # check, the source checks; each as it is and with the change applied: the proof is exit 0, a
 # failure that printed EXPECT. Exactly one of TESTS and CHECK; EXPECT only with CHECK.
-# RED_FIRST_TIMEOUT bounds both modes: at least 10x the slower of red-first proving its own tests
+# RED_FIRST_TIMEOUT bounds every mode: at least 10x the slower of red-first proving its own tests
 # red (they run twice) and the docker-smoke check.
 
 run-api: ## Run FastAPI development server

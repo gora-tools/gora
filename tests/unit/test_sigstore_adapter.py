@@ -33,9 +33,10 @@ from sigstore.verify.policy import OIDCIssuerV2, OIDCSourceRepositoryDigest
 
 import gora
 from gora.adapters import sigstore as package
-from gora.adapters.sigstore import Signed, SigstoreError, SigstoreVerifier, adapter
+from gora.adapters.sigstore import SigstoreVerifier, adapter
 from gora.domain.evidence.certificate import Certificate
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
+from gora.services.ports.bundle_verifier import Signed, SigstoreError
 from tests.unit import test_provenance as foreign
 from tests.unit import test_provenance_own_build as own
 
@@ -129,7 +130,7 @@ def test_a_root_handed_over_verifies_as_the_pinned_one() -> None:
 
 
 def test_the_package_exports_the_adapter() -> None:
-    assert package.__all__ == ["Signed", "SigstoreError", "SigstoreVerifier"]
+    assert package.__all__ == ["SigstoreVerifier"]
     assert issubclass(SigstoreError, RuntimeError)
 
 

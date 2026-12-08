@@ -90,6 +90,7 @@ from gora.domain.release.candidates import Commit
 from gora.domain.release.identifiers import INPUT_GLOB, SOURCE_COMMIT
 from gora.domain.release_repository.inputs import WILDCARDS
 from gora.domain.release_repository.tree import TreeEntry
+from gora.services.ports.git_history import GitError, NotFirstParentError
 
 TIMEOUT = 120.0
 MESSAGE_LINES = 5
@@ -126,15 +127,6 @@ GITLINK = "160000"
 # and any type that is not a file, a link or a tree as a gitlink. So the old 100664 is 100644, a
 # padded 040000 a tree, and 644 a gitlink, as `git ls-tree` shows them.
 _TYPES = {0o040000: TREE, 0o120000: "120000"}
-
-
-class GitError(RuntimeError):
-    """A read of a local repository failed or was refused, with the reason."""
-
-
-class NotFirstParentError(GitError):
-    """A commit given as ``after`` is not a first-parent commit of the head: the one refusal a
-    caller tells from a failed read. Its message is that of the ``GitError`` it replaces."""
 
 
 class Command(StrEnum):
