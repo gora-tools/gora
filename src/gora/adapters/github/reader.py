@@ -3,7 +3,7 @@
 The state of a repository, the head of a branch, its tags and what they record, comes from the
 code host; a clone only supplies content addressed by name. This is the read side of the GitHub
 adapter, a class of its own so that no write method can be added to it unseen. It serves the
-port the services read a code host through (``gora.services.code_host.CodeHost``): its
+port the services read a code host through (``gora.services.ports.code_host.CodeHost``): its
 operations are the four of the port, and a test holds that they are the same.
 
 - ``repository_id``: the host's id of the repository, as its decimal string; ``full_name``

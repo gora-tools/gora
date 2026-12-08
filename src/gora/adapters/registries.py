@@ -14,10 +14,11 @@ registry with no entry, which is named through ``gora.text.visible``. A message 
 but for the registry.
 
 ``registry_tagger`` does the same for registration's one write to a registry, the port
-``RegistryTagger`` (``gora.services.registry``), from a mapping of its own whose registries are
-those of ``REGISTRIES`` (a test holds the two equal): for ``ghcr.io`` it is ``GhcrTagger``,
-given the audit logger its events go to. Called, it reads the setting ``GORA_REGISTRY_TOKEN``,
-unwrapped here and nowhere else, and checks it at once: empty is a ``ValueError``, and so is a
+``RegistryTagger`` (``gora.services.ports.registry``), from a mapping of its own whose
+registries are those of ``REGISTRIES`` (a test holds the two equal): for ``ghcr.io`` it is
+``GhcrTagger``, given the audit logger its events go to. Called, it reads the setting
+``GORA_REGISTRY_TOKEN``, unwrapped here and nowhere else, and checks it at once: empty is a
+``ValueError``, and so is a
 token the GitHub core refuses (not a ``b64token``, or not an installation token, ``ghs_``: GORA
 takes no person's token, L22), so a caller learns of it before anything is read. It returns a
 factory from an image to the port, which checks the image as ``registry`` does. No message
@@ -34,7 +35,7 @@ from gora.adapters.github._http import check_token
 from gora.audit.logger import AuditLogger
 from gora.config.settings import Settings
 from gora.domain.release.identifiers import IMAGE
-from gora.services.registry import Registry, RegistryTagger
+from gora.services.ports.registry import Registry, RegistryTagger
 from gora.text import visible
 
 REGISTRY_VAR = "GORA_REGISTRY_TOKEN"

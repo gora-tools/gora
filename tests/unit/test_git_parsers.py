@@ -17,12 +17,12 @@ from gora.adapters.git.adapter import (
     MALFORMED,
     MISSING,
     UNREADABLE,
-    GitError,
     object_name,
     parse_batch,
     parse_commit,
     parse_tree,
 )
+from gora.services.ports.git_history import GitError
 
 A = "a" * 40
 B = "b" * 40

@@ -21,18 +21,22 @@ from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from gora.adapters.ghcr import RegistryError
-from gora.adapters.github import TagExistsError
 from gora.adapters.github.adapter import TAG_EXISTS
-from gora.adapters.sigstore import Signed, SigstoreError
 from gora.audit.logger import AuditLogger
 from gora.domain.evidence.certificate import Certificate
 from gora.domain.evidence.index import INDEX_MEDIA_TYPE, REVISION
 from gora.domain.evidence.provenance import BuildLevel
 from gora.domain.release.tags import Tag
 from gora.domain.release_repository.v1alpha1 import IdentitySigner
-from gora.services.registration import TagWriter
-from gora.services.registry import TAG_MOVED, Registry, RegistryTagger, RegistryTagMovedError
+from gora.services.ports.bundle_verifier import Signed, SigstoreError
+from gora.services.ports.registry import (
+    TAG_MOVED,
+    Registry,
+    RegistryError,
+    RegistryTagger,
+    RegistryTagMovedError,
+)
+from gora.services.ports.tag_writer import TagExistsError, TagWriter
 
 # Two platform manifests of an index a test makes up.
 AMD64 = "sha256:" + "11" * 32

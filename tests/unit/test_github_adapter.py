@@ -10,13 +10,15 @@ from typing import Any
 import httpx2
 import pytest
 
-from gora.adapters.github import GitHubAdapter, GitHubError, PullRequest, TagExistsError
+from gora.adapters.github import GitHubAdapter, GitHubError, GitHubTagExistsError
 from gora.adapters.github._http import GITHUB_API, HttpCore
 from gora.audit.logger import AuditLogger
 from gora.domain.release import identifiers
 from gora.domain.release.candidates import Candidate, Commit
 from gora.domain.release.tags import Tag, rc_tag_message, recorded
 from gora.domain.release.versions import Version
+from gora.services.ports.promotion_host import PullRequest
+from gora.services.ports.tag_writer import TagExistsError
 from tests.audit_fakes import intercept_transport, mock_transport
 from tests.unit.test_github_reader import DEEP, replay
 from tests.unit.test_identifiers import INVALID_REPOS
@@ -1009,6 +1011,12 @@ CONFLICTS: dict[str, Callable[[GitHost], object]] = {
 }
 
 
+def test_the_adapters_tag_exists_error_is_the_ports_and_a_github_error() -> None:
+    """A service catches the port's, and the command line's ``except GitHubError`` still does."""
+    assert issubclass(GitHubTagExistsError, TagExistsError)
+    assert issubclass(GitHubTagExistsError, GitHubError)
+
+
 @pytest.mark.parametrize("conflict", list(CONFLICTS.values()), ids=list(CONFLICTS))
 def test_a_tag_that_is_there_with_another_commit_or_message_is_refused_and_nothing_is_written(
     conflict: Callable[[GitHost], object],
@@ -1021,6 +1029,7 @@ def test_a_tag_that_is_there_with_another_commit_or_message_is_refused_and_nothi
         _tagger(host, audit).create_tag(TAG, COMMIT, MESSAGE)
 
     assert isinstance(info.value, GitHubError)
+    assert isinstance(info.value, GitHubTagExistsError)
     assert "never moves" in str(info.value)
     assert COMMIT not in str(info.value)
     assert "Gora-candidate" not in str(info.value)

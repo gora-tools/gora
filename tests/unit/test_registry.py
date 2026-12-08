@@ -28,7 +28,7 @@ import httpx2
 import pytest
 
 from gora.adapters import egress
-from gora.adapters.ghcr import GhcrRegistry, GhcrTagger, RegistryError
+from gora.adapters.ghcr import GhcrRegistry, GhcrTagger
 from gora.adapters.ghcr.adapter import MAX_REFERRERS
 from gora.adapters.github._http import NOT_BEARER, NOT_INSTALLATION
 from gora.adapters.registries import (
@@ -40,7 +40,7 @@ from gora.adapters.registries import (
     registry_tagger,
 )
 from gora.config.settings import Settings
-from gora.services.registry import TAG_MOVED, RegistryTagMovedError
+from gora.services.ports.registry import TAG_MOVED, RegistryError, RegistryTagMovedError
 from tests.audit_fakes import mock_transport
 from tests.registration_fakes import Recorder
 

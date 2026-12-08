@@ -39,7 +39,8 @@ other answer is a ``GitHubError``, never a default and never a coercion.
 first, writes only what is missing, and reads it again when the ref's write fails. Every call
 that passed its caller's checks ends in exactly one outcome: ``created``, ``present`` (the tag
 is there with this commit and this message, compared byte for byte), ``refused`` (it is there
-with another, ``TagExistsError``: a tag never moves, L10) or ``failed`` (a ``GitHubError``).
+with another, ``GitHubTagExistsError``, the port's ``TagExistsError`` and a ``GitHubError``: a tag
+never moves, L10) or ``failed`` (a ``GitHubError``).
 """
 
 import base64
@@ -47,7 +48,6 @@ import re
 from typing import Any, Literal
 
 import httpx2
-from pydantic import BaseModel
 
 from gora.adapters.egress import UnexpectedError
 from gora.adapters.github._http import (
@@ -71,6 +71,18 @@ from gora.audit.logger import AuditLogger
 from gora.domain.release.identifiers import SOURCE_COMMIT
 from gora.domain.release.promotion import STATUS_CONTEXT
 from gora.domain.release.tags import NOT_A_VERSION_TAG, Tag, is_version_tag
+from gora.services.ports.promotion_host import (
+    AutoMerge,
+    BranchRules,
+    ClosedPullRequest,
+    CompareCommit,
+    Comparison,
+    CreatedCommit,
+    PullRequest,
+    Status,
+    StatusCheck,
+)
+from gora.services.ports.tag_writer import TagExistsError
 
 NOT_A_NUMBER = "number is not a positive 64-bit integer"
 NOT_A_STRING = "a field is not a string"
@@ -123,96 +135,9 @@ REFUSED = "refused"
 FAILED = "failed"
 
 
-class TagExistsError(GitHubError):
-    """The tag exists with another commit or message, and a tag never moves (L10)."""
-
-
-class PullRequest(BaseModel):
-    """Minimal, typed view of a GitHub pull request: ``head`` is the name of its branch and
-    ``head_sha`` the commit the branch is at; ``node_id`` is the host's global id, which a
-    GraphQL call names it by."""
-
-    number: int
-    url: str
-    state: str
-    head: str
-    head_sha: str
-    base: str
-    title: str
-    node_id: str
-
-
-class ClosedPullRequest(BaseModel):
-    """The newest closed pull request of a branch: whether it was merged, the text of its body
-    (the trailer of its promotion) and the commit its branch was at when it closed."""
-
-    number: int
-    url: str
-    body: str
-    merged: bool
-    head_sha: str
-
-
-class CreatedCommit(BaseModel):
-    """A commit the host made: its object name and the host's verification of it
-    (``verified``, and its ``reason`` in the host's words, ``unknown`` when they are not a word)."""
-
-    sha: str
-    verified: bool
-    reason: str
-
-
-class AutoMerge(BaseModel):
-    """The auto-merge request of a pull request, as the host holds it."""
-
-    merge_method: str
-    headline: str
-    body: str
-
-
-class StatusCheck(BaseModel):
-    """A required status check of a branch's rules: its context and the id of the App it is bound
-    to, or none when it is bound to any source."""
-
-    context: str
-    integration_id: int | None
-
-
-class BranchRules(BaseModel):
-    """What GORA reads of the rules that apply to a branch: whether one is a merge queue, and the
-    required status checks."""
-
-    merge_queue: bool
-    required_status_checks: tuple[StatusCheck, ...]
-
-
-class CompareCommit(BaseModel):
-    """A commit of a comparison: its object name, whether the host verified it, and the login that
-    committed it (none when the host names none)."""
-
-    sha: str
-    verified: bool
-    committer: str | None
-
-
-class Comparison(BaseModel):
-    """``head`` compared to ``base``: how many commits ahead and behind, the paths it changes, and
-    its commits."""
-
-    ahead_by: int
-    behind_by: int
-    files: tuple[str, ...]
-    commits: tuple[CompareCommit, ...]
-
-
-class Status(BaseModel):
-    """A commit status as the host lists it: its context and its state, and, when the read asks
-    for it (``commit_statuses(..., complete=True)``), the login that created it, or None when the
-    host sends no creator or the read did not ask."""
-
-    context: str
-    state: str
-    creator: str | None = None
+class GitHubTagExistsError(TagExistsError, GitHubError):
+    """The tag exists with another commit or message, and a tag never moves (L10): the port's
+    ``TagExistsError``, which a service catches, and a ``GitHubError``."""
 
 
 class GitHubAdapter:
@@ -539,7 +464,7 @@ class GitHubAdapter:
         Writes exactly what it is given: the order of tags, the version and the message are the
         caller's. A tag is two writes, a tag object and then its ref, so the call reads first and
         writes what is missing. The tag is there with this commit and this message: no write,
-        ``present``. It is there with another: ``TagExistsError``, ``refused``. It is not: the
+        ``present``. It is there with another: ``GitHubTagExistsError``, ``refused``. It is not: the
         object, then the ref, ``created``. When the ref's write fails in any way the tag is read
         again, since the ref may or may not exist: found as asked, ``present``; found another,
         ``refused``; absent or unreadable, ``failed`` with the write's error. A write is never
@@ -689,12 +614,13 @@ class GitHubAdapter:
 
 
 def _same_tag(found: Tag, commit: str, message: str) -> None:
-    """``TagExistsError`` unless the tag found is on ``commit`` with ``message``, byte for byte.
+    """``GitHubTagExistsError`` unless the tag found is on ``commit`` with ``message``, byte for
+    byte.
 
     A lightweight tag has no message, so it differs.
     """
     if found.commit != commit or found.message != message:
-        raise TagExistsError(TAG_EXISTS)
+        raise GitHubTagExistsError(TAG_EXISTS)
 
 
 def _checked_tag_object(data: dict[str, Any], name: str, commit: str, message: str) -> str:

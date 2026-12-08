@@ -7,20 +7,16 @@ poster (the bounded Slack adapter, or None) so it is trivially testable offline.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from gora.domain.notification import Notification, Span
 from gora.text import visible
 
 if TYPE_CHECKING:
-    from gora.adapters.slack import SlackMessage
+    from collections.abc import Callable
+
     from gora.config.settings import Settings
-
-
-class SlackPoster(Protocol):
-    """The one operation the notifier needs from the Slack adapter."""
-
-    def post_message(self, channel: str, notification: Notification) -> SlackMessage: ...
+    from gora.services.ports.slack_poster import SlackMessage, SlackPoster
 
 
 # GORA's own words: plain ASCII, no markup, no emoji-shortcode shape (a colon followed by a
@@ -120,8 +116,8 @@ def _detail(digest: str, image: str | None) -> tuple[Span, ...]:
     return (_word(IMAGE), Span(f"{visible(image)}@{visible(digest)}", "digest"))
 
 
-def build_notifier(settings: Settings) -> Notifier:
-    """Build a notifier from settings.
+def build_notifier(settings: Settings, poster: Callable[[str], SlackPoster]) -> Notifier:
+    """Build a notifier from settings; ``poster`` makes the poster from the bot token.
 
     Not enabled: inactive and silent. Enabled but the bot token or the channel empty:
     inactive, and ``skipped`` says which. Otherwise active.
@@ -140,6 +136,4 @@ def build_notifier(settings: Settings) -> Notifier:
     if missing:
         return Notifier(None, "", enabled=False, missing=missing)
 
-    from gora.adapters.slack import SlackAdapter
-
-    return Notifier(SlackAdapter(bot_token), settings.slack_channel, enabled=True)
+    return Notifier(poster(bot_token), settings.slack_channel, enabled=True)

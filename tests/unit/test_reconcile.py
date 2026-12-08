@@ -20,10 +20,8 @@ from typing import Any
 
 import pytest
 
-from gora.adapters.ghcr import RegistryError
-from gora.adapters.github import AutoMerge, GitHubError, Status
-from gora.adapters.sigstore import Signed
-from gora.adapters.slack import SlackError
+from gora.adapters.git import GitRepository
+from gora.adapters.github import GitHubError
 from gora.domain.evidence import summary as summary_domain
 from gora.domain.evidence.provenance import BuildLevel, EvidenceError
 from gora.domain.release import promotion
@@ -35,6 +33,10 @@ from gora.services import reconcile as loop
 from gora.services import summary as summary_service
 from gora.services.candidacy import SEPARATE_SHAPE
 from gora.services.notifier import Notifier
+from gora.services.ports.bundle_verifier import Signed
+from gora.services.ports.promotion_host import AutoMerge, Status
+from gora.services.ports.registry import RegistryError
+from gora.services.ports.slack_poster import SlackError
 from gora.services.reconcile import Reconciliation
 from tests.integration.test_changes import PROJECT, History, declaration
 from tests.integration.test_git_adapter import GIT
@@ -207,8 +209,7 @@ class World:
             "dry_run": False,
             "host": self.host,
             "promotions": self.promotions,
-            "root": self.history.root,
-            "git": GIT,
+            "open_clone": lambda: GitRepository(self.history.root, git=GIT),
             "registry": self._registry(),
             "verifier": AttesterVerifier(ATTESTER, dict(self.summaries)),
             "clock": lambda: NOW,
@@ -468,7 +469,8 @@ def test_a_status_context_outside_the_policy_s_verifications_is_ignored(
 ) -> None:
     # GORA's own status is answered before the clone is opened, so a clone that is not there
     # changes nothing.
-    where = {"root": "/nonexistent"} if context == "gora" else {}
+    nowhere = {"open_clone": lambda: GitRepository("/nonexistent", git=GIT)}
+    where = nowhere if context == "gora" else {}
 
     found = world.run(status_context=context, **where)
 

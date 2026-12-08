@@ -11,7 +11,8 @@ what it manages. "Release when it's ready."
    - **Source checks**, `make check`: `make sync` (`uv sync --locked --all-extras --group
      check --group build --no-build-isolation-package gora`: a stale `uv.lock` fails it),
      then, in check mode with no cache, ruff check +
-     shellcheck on every tracked `*.sh` + ruff format --check + mypy on `src/gora` and
+     shellcheck on every tracked `*.sh` + `lint-imports` (the import contracts of
+     `pyproject.toml`) + ruff format --check + mypy on `src/gora` and
      `tests`; ruff reads `src/`, `tests/`, `scripts/` and `.github/actions/`, where the one
      Python script of an action lives (`provenance-predicate`; mypy does not read it, its test
      and ruff hold it). They read text, whose result does not depend on the processor: **once** per
@@ -24,7 +25,7 @@ what it manages. "Release when it's ready."
    The development tools are two PEP 735 dependency groups in `pyproject.toml`, installed
    only when a target names one and never in the release image: `test` (pytest,
    pytest-timeout, pytest-cov, jsonschema) and `check` (ruff, mypy and its stubs,
-   shellcheck-py, and `test`, because mypy reads the tests). A behaviour run installs no
+   shellcheck-py, import-linter, and `test`, because mypy reads the tests). A behaviour run installs no
    tool that has no build for its platform: `shellcheck-py` ships no `linux/arm64` wheel. No
    step writes what it checks (ADR-016 rule 4). CI runs every check on the exact Python and
    uv the release image is built with; locally any patch of the minor version
@@ -162,7 +163,7 @@ what it manages. "Release when it's ready."
 
    A defect in what the image build reads (the Dockerfile, the base it starts from, the rest of
    the build context) reaches no test, and `make docker-build` builds committed `HEAD`; a
-   source check (ruff, the format, mypy, shellcheck) is no test either. Both have a mode of
+   source check (ruff, the format, mypy, shellcheck, import-linter) is no test either. Both have a mode of
    their own: `make red-first CHECK=docker-smoke EXPECT="<text>"` or `make red-first
    CHECK=check EXPECT="<text>"`, with the same `BASE`/`FILES` or `PATCH`. Exactly one of
    `TESTS` and `CHECK`; `CHECK` accepts `docker-smoke` and `check`; `EXPECT` is required with

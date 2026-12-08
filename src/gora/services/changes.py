@@ -24,7 +24,7 @@ In order:
    otherwise); the artifacts listed are those whose source is the source asked about.
 5. Each artifact is judged by ``candidates.candidate``, against its newest registered candidate,
    the rc tag of the highest version the host holds under its tag prefix, or, while it has none,
-   against the commit that declared it (``GitRepository.added_at``). A commit that is not its
+   against the commit that declared it (``GitHistory.added_at``). A commit that is not its
    candidate leaves it out (L8, L10, L11 each mean "not a candidate here"); a newest rc tag that
    is not an annotated tag that records its candidate, or whose commit is off the first-parent
    chain of the head, is a refusal naming the artifact, and no older tag is used in its place.
@@ -34,11 +34,10 @@ No write, no journal: the command only reads (ADR-017). A caller's error, a valu
 grammar, is a ``ValueError``; the CLI checks every value before it calls.
 """
 
-import os
+from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict
 
-from gora.adapters.git import GitRepository
 from gora.domain.release.candidates import RefusedError
 from gora.domain.release_repository import v1alpha1
 from gora.domain.release_repository.tree import is_layout_path, load_tree
@@ -51,7 +50,8 @@ from gora.services.candidacy import (
     check_first_parent,
     standing,
 )
-from gora.services.code_host import CodeHost
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitHistory
 
 # The reasons the service gives live in ``candidacy``, which ``gora register`` reads too; they
 # are named here as they always were.
@@ -101,18 +101,17 @@ def changes(
     commit: str | None,
     head: str | None,
     host: CodeHost,
-    root: str | os.PathLike[str],
-    git: str,
+    open_clone: Callable[[], GitHistory],
 ) -> Changes:
     """The artifacts ``commit`` is a candidate of, for the project ``project`` whose artifacts
-    are built from ``source``, which is the project: ``host`` is its code host, ``root`` its
-    full local clone and ``git`` the absolute name of the git to run. ``commit`` is a full
+    are built from ``source``, which is the project: ``host`` is its code host and
+    ``open_clone`` opens its full local clone. ``commit`` is a full
     object name, or None for the head. ``head`` is the head of ``main`` to judge at: a full
     object name the caller has from the code host, with which the host is not asked for it, or
     None for the head of ``main`` as the host gives it. The tags are read from the host."""
     if source != project:
         raise ChangesError(SEPARATE_SHAPE)
-    clone = GitRepository(root, git=git)
+    clone = open_clone()
     if head is None:
         head = host.branch_head(BRANCH)
     commit = commit or head
@@ -141,7 +140,7 @@ def _changed(
     *,
     commit: str,
     head: str,
-    clone: GitRepository,
+    clone: GitHistory,
     host: CodeHost,
 ) -> ChangedArtifact | None:
     """The artifact with its next version when ``commit`` is its candidate, else None."""

@@ -10,7 +10,7 @@ registered candidate in one way:
   candidate (``tags.recorded``) and whose commit is a first-parent commit of the head; no older
   tag is used in its place;
 - with no rc tag, the first candidate is judged against the commit that declared the artifact
-  (``GitRepository.added_at``).
+  (``GitHistory.added_at``).
 
 Reads only: the host's tags and the clone. A newest rc tag that cannot be used is a
 ``CandidacyError`` whose reason names the condition and holds no value.
@@ -18,7 +18,6 @@ Reads only: the host's tags and the clone. A newest rc tag that cannot be used i
 
 from dataclasses import dataclass
 
-from gora.adapters.git import GitRepository, NotFirstParentError
 from gora.domain.release.candidates import (
     Candidate,
     Commit,
@@ -30,7 +29,8 @@ from gora.domain.release.candidates import (
 from gora.domain.release.tags import RecordError, newest_rc_tag, recorded
 from gora.domain.release.versions import Version
 from gora.domain.release_repository import v1alpha1
-from gora.services.code_host import CodeHost
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitHistory, NotFirstParentError
 
 SEPARATE_SHAPE = (
     "the source repository is not the release repository: a source other than the project "
@@ -83,7 +83,7 @@ class Standing:
         )
 
 
-def check_first_parent(clone: GitRepository, head: str, commit: str) -> None:
+def check_first_parent(clone: GitHistory, head: str, commit: str) -> None:
     """L1, L5: ``commit`` is the head or a first-parent commit of it, else ``RefusedError``."""
     try:
         clone.first_parent(head, after=commit)
@@ -91,7 +91,7 @@ def check_first_parent(clone: GitRepository, head: str, commit: str) -> None:
         raise RefusedError("L1", L1_NOT_FIRST_PARENT) from None
 
 
-def precedes_newest(clone: GitRepository, newest: Newest, commit: str) -> bool:
+def precedes_newest(clone: GitHistory, newest: Newest, commit: str) -> bool:
     """Whether ``commit`` comes before the newest registered candidate's commit on the chain.
 
     Both are first-parent commits of the head, so a commit that is not a first-parent commit of
@@ -109,7 +109,7 @@ def standing(
     *,
     commit: str,
     head: str,
-    clone: GitRepository,
+    clone: GitHistory,
     host: CodeHost,
 ) -> Standing:
     """What ``commit`` is judged against for the artifact ``name``, whose declaration is

@@ -2,10 +2,10 @@
 tag of a candidate, written (ADR-006).
 
 Registration verifies the evidence attached to a digest (ADR-018 sections 2 to 4), and this is
-how GORA reads it. ``GhcrRegistry`` serves the port ``gora.services.registry.Registry``:
+how GORA reads it. ``GhcrRegistry`` serves the port ``gora.services.ports.registry.Registry``:
 ``manifest(digest)``, the bytes of the image index or image manifest at that digest, and
 ``bundles(digest)``, the bytes of each Sigstore bundle attached to it, and it writes nothing.
-``GhcrTagger`` serves the port ``gora.services.registry.RegistryTagger``, registration's one
+``GhcrTagger`` serves the port ``gora.services.ports.registry.RegistryTagger``, registration's one
 write to the registry, the registry tag ``X.Y.Z-rc`` on a candidate's digest (ADR-024 section
 2); its own rules are in its docstring. Of a service, the module imports only those two ports'
 module.
@@ -57,7 +57,7 @@ from gora.adapters.github import GITHUB_TOKEN_SHAPES
 from gora.adapters.github._http import check_token
 from gora.audit.logger import AuditLogger
 from gora.domain.release.identifiers import DIGEST, IMAGE
-from gora.services.registry import TAG_MOVED, RegistryTagMovedError
+from gora.services.ports.registry import TAG_MOVED, RegistryError, RegistryTagMovedError
 
 GHCR_API = "https://ghcr.io"
 STORAGE_API = "https://pkg-containers.githubusercontent.com"
@@ -123,10 +123,6 @@ CREATED: Literal["created"] = "created"
 PRESENT: Literal["present"] = "present"
 REFUSED = "refused"
 FAILED = "failed"
-
-
-class RegistryError(RuntimeError):
-    """A registry call failed: an error status, a transport error, or a bad response."""
 
 
 # OCI puts the registry's text in ``errors[].message``, never in a top-level field, and egress

@@ -20,7 +20,10 @@ change to the files that rule names. The ADRs in `docs/adr/` hold the decisions 
   (ADR-006). No orchestration engine (ADR-002). GORA stays a release
   engine (ADR-001). It supports feature-based delivery and is no one organization's delivery
   model; feature flags and application rollback belong to the application.
-- **Where things go.** Source in `src/gora/`, laid out as ADR-008 shows; the stack is ADR-005.
+- **Where things go.** Source in `src/gora/`, ports and adapters (hexagonal): domain and
+  services are the core, services declare the ports (`services/ports/`), `adapters/` implement
+  them, `transport/` and `api/` drive the core and wire the adapters (ADR-002, ADR-006,
+  ADR-008, ADR-0030); import-linter holds it; the stack is ADR-005.
 - **Nothing claims more than is true.** "In force", "implemented" or "done" names the mechanism
   that makes it so; what is decided and not built is listed in release-model section 13.
 - **One change, every statement.** In the pull request that changes a fact, every other
@@ -34,7 +37,7 @@ in the `Makefile`, and the policy behind them is TESTING.md.
 
 ```bash
 make sync           # install uv.lock exactly (--locked)
-make check          # source checks, once per commit: ruff, shellcheck, format --check, mypy
+make check          # source checks, once per commit: ruff, shellcheck, lint-imports, format, mypy
 make behaviour      # behaviour checks: pytest
 make verify         # the source checks of make check: the Run gate before a commit
 make full           # source and behaviour checks, on this machine

@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 
 import gora.transport.cli.commands as commands
 from gora.adapters.git import GitRepository
-from gora.adapters.sigstore import Signed, SigstoreVerifier
+from gora.adapters.sigstore import SigstoreVerifier
 from gora.api.schemas import schema
 from gora.config.settings import Settings, get_settings
 from gora.domain.evidence import summary as summary_domain
@@ -32,6 +32,7 @@ from gora.domain.release_repository import canonical
 from gora.domain.release_repository.tree import is_layout_path, load_tree
 from gora.services.changes import LAYOUT
 from gora.services.evidence import IS_MISSING
+from gora.services.ports.bundle_verifier import Signed
 from gora.services.summary import Summary
 from gora.transport.cli.commands import app
 from tests.integration.test_git_adapter import GIT

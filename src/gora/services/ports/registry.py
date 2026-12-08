@@ -6,15 +6,19 @@ registry the image is in. ``Registry`` is what the services need of the adapter 
 one, and each registry has an adapter that serves it (``gora.adapters.registries`` says which
 one reads an image). ``RegistryTagger`` is registration's one write to a registry: the registry
 tag ``X.Y.Z-rc`` on the digest of a candidate. Both are owned by their consumer, as ``CodeHost``
-is. A leaf adapter imports from this module only the port it serves and that port's error
-(``RegistryTagMovedError``), and nothing else of a service: this module imports only
-``typing``, so neither side makes a cycle. The mapping that chooses an adapter names the port as
-the type its factories return, so that mypy checks each adapter against it.
+is. A leaf adapter imports from this module only the port it serves and that port's errors
+(``RegistryError``, ``RegistryTagMovedError``), and nothing else of a service: this module
+imports only ``typing``, so neither side makes a cycle. The mapping that chooses an adapter names
+the port as the type its factories return, so that mypy checks each adapter against it.
 """
 
 from typing import Literal, Protocol
 
 TAG_MOVED = "a registry tag is a pointer: GORA never moves one"
+
+
+class RegistryError(RuntimeError):
+    """A registry call failed: an error status, a transport error, or a bad response."""
 
 
 class RegistryTagMovedError(Exception):

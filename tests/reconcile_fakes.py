@@ -15,20 +15,20 @@ import hashlib
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from gora.adapters.github import (
+from gora.adapters.github import GitHubError
+from gora.audit.logger import AuditLogger
+from gora.domain.notification import Notification
+from gora.services.ports.promotion_host import (
     AutoMerge,
     BranchRules,
     ClosedPullRequest,
     CompareCommit,
     Comparison,
     CreatedCommit,
-    GitHubError,
     PullRequest,
     Status,
     StatusCheck,
 )
-from gora.audit.logger import AuditLogger
-from gora.domain.notification import Notification
 
 GORA_APP = 424242
 OTHER_APP = 99

@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from gora.adapters.git import adapter
-from gora.adapters.git.adapter import Command, GitError, GitRepository, NotFirstParentError
+from gora.adapters.git.adapter import Command, GitRepository
+from gora.services.ports.git_history import GitError, NotFirstParentError
 from tests.integration.test_git_adapter import GIT, REAL_HEAD, REAL_HISTORY, Repo, text
 from tests.integration.test_identifiers_against_git import hermetic_git_env
 

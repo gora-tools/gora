@@ -7,17 +7,19 @@ adapter's job (tests/unit/test_slack_adapter.py).
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
 import pytest
 from pydantic import SecretStr
 
-from gora.adapters.slack import SlackAdapter, SlackMessage
+from gora.adapters.slack import SlackAdapter
 from gora.config.settings import Settings
 from gora.domain.notification import Notification, Span
 from gora.services import notifier as notifier_module
 from gora.services.notifier import Notifier, build_notifier
+from gora.services.ports.slack_poster import SlackMessage
 from tests.audit_fakes import mock_transport
 
 
@@ -69,22 +71,20 @@ def test_notify_noop_when_no_channel() -> None:
 
 
 def test_build_notifier_inactive_by_default() -> None:
-    assert build_notifier(Settings()).active is False
+    assert build_notifier(Settings(), SlackAdapter).active is False
 
 
-def test_build_notifier_active_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    tokens = _fake_adapter(monkeypatch)
+def test_build_notifier_active_when_configured() -> None:
+    tokens, adapter = _fake_adapter()
     settings = Settings(
         slack_enabled=True, slack_bot_token=SecretStr("fake-sentinel-x"), slack_channel="C1"
     )
-    assert build_notifier(settings).active is True
+    assert build_notifier(settings, adapter).active is True
     assert tokens == ["fake-sentinel-x"]
 
 
-def test_the_adapter_gets_the_bot_token_and_no_other_secret(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tokens = _fake_adapter(monkeypatch)
+def test_the_adapter_gets_the_bot_token_and_no_other_secret() -> None:
+    tokens, adapter = _fake_adapter()
     bot, github, registry = "fake-sentinel-bot", "fake-sentinel-github", "fake-sentinel-registry"
     settings = Settings(
         slack_enabled=True,
@@ -94,7 +94,7 @@ def test_the_adapter_gets_the_bot_token_and_no_other_secret(
         slack_channel="C1",
     )
 
-    build_notifier(settings)
+    build_notifier(settings, adapter)
 
     assert tokens == [bot]
 
@@ -442,18 +442,16 @@ SKIP = "(slack notify skipped: GORA_SLACK_ENABLED is true but {names} empty)"
 TOKEN, CHANNEL = "GORA_SLACK_BOT_TOKEN", "GORA_SLACK_CHANNEL"
 
 
-def _fake_adapter(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Swap the adapter for a fake, so no live httpx2 client is built; the tokens it was given."""
-    import gora.adapters.slack as slack_mod
-
+def _fake_adapter() -> tuple[list[str], Callable[[str], FakePoster]]:
+    """A factory of fake posters, so no live httpx2 client is built, and the tokens it was
+    given."""
     tokens: list[str] = []
 
     def adapter(token: str) -> FakePoster:
         tokens.append(token)
         return FakePoster()
 
-    monkeypatch.setattr(slack_mod, "SlackAdapter", adapter)
-    return tokens
+    return tokens, adapter
 
 
 def test_not_enabled_is_inactive_and_silent_whatever_else_is_set() -> None:
@@ -464,7 +462,7 @@ def test_not_enabled_is_inactive_and_silent_whatever_else_is_set() -> None:
         ),
         Settings(slack_enabled=False, slack_bot_token=SecretStr(""), slack_channel=""),
     ):
-        built = build_notifier(settings)
+        built = build_notifier(settings, SlackAdapter)
         assert built.active is False
         assert built.skipped is None
 
@@ -482,7 +480,8 @@ def test_enabled_but_incomplete_is_inactive_and_says_what_is_missing(
     token: str, channel: str, names: str
 ) -> None:
     built = build_notifier(
-        Settings(slack_enabled=True, slack_bot_token=SecretStr(token), slack_channel=channel)
+        Settings(slack_enabled=True, slack_bot_token=SecretStr(token), slack_channel=channel),
+        SlackAdapter,
     )
     assert built.active is False
     assert built.skipped == SKIP.format(names=names)
@@ -492,19 +491,17 @@ def test_the_skip_message_never_carries_a_value() -> None:
     settings = Settings(
         slack_enabled=True, slack_bot_token=SecretStr("fake-sentinel-9"), slack_channel=""
     )
-    skipped = build_notifier(settings).skipped
+    skipped = build_notifier(settings, SlackAdapter).skipped
     assert skipped is not None
     assert "fake-sentinel-9" not in skipped
 
 
-def test_fully_configured_is_active_not_skipped_and_knows_its_channel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tokens = _fake_adapter(monkeypatch)
+def test_fully_configured_is_active_not_skipped_and_knows_its_channel() -> None:
+    tokens, adapter = _fake_adapter()
     settings = Settings(
         slack_enabled=True, slack_bot_token=SecretStr("fake-sentinel-x"), slack_channel="C1"
     )
-    built = build_notifier(settings)
+    built = build_notifier(settings, adapter)
     assert tokens == ["fake-sentinel-x"]
     assert built.active is True
     assert built.skipped is None

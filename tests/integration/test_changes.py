@@ -28,7 +28,7 @@ from typer.testing import CliRunner
 
 import gora.transport.cli.commands as commands
 from gora.adapters.code_hosts import check_repository
-from gora.adapters.git import GitError
+from gora.adapters.git import GitRepository
 from gora.adapters.git import adapter as git_adapter
 from gora.adapters.github._http import NOT_BEARER, NOT_INSTALLATION
 from gora.api.schemas import schema
@@ -39,7 +39,8 @@ from gora.domain.release.tags import NO_TRAILER, Tag, rc_tag_message
 from gora.domain.release.versions import Version
 from gora.services import changes as service
 from gora.services.changes import SEPARATE_SHAPE, ChangedArtifact, Changes, RegisteredCandidate
-from gora.services.code_host import CodeHost
+from gora.services.ports.code_host import CodeHost
+from gora.services.ports.git_history import GitError
 from gora.transport.cli.commands import app
 from tests.audit_fakes import intercept_transport
 from tests.integration.test_git_adapter import GIT, REAL_HEAD, REAL_HISTORY, Repo, text
@@ -445,8 +446,7 @@ def test_the_service_refuses_a_source_that_is_not_the_project_first(tmp_path: Pa
             commit=None,
             head=None,
             host=host,
-            root=tmp_path / "not-a-clone",
-            git=GIT,
+            open_clone=lambda: GitRepository(tmp_path / "not-a-clone", git=GIT),
         )
     assert host.calls == []
 
@@ -1008,7 +1008,12 @@ def test_gora_s_own_history_lists_gora_at_the_first_candidate_and_nothing_at_its
 
 def test_the_service_gives_the_same_answer_as_the_command(own: Path) -> None:
     found = service.changes(
-        project=OWN, source=OWN, commit=None, head=None, host=FakeHost(REAL_HEAD), root=own, git=GIT
+        project=OWN,
+        source=OWN,
+        commit=None,
+        head=None,
+        host=FakeHost(REAL_HEAD),
+        open_clone=lambda: GitRepository(own, git=GIT),
     )
     assert found.commit == REAL_HEAD
     assert [(a.name, a.version, a.registered) for a in found.artifacts] == [
@@ -1029,8 +1034,7 @@ def test_the_service_gives_the_same_answer_as_the_command(own: Path) -> None:
             commit=REAL_HEAD,
             head=None,
             host=FakeHost(before),
-            root=own,
-            git=GIT,
+            open_clone=lambda: GitRepository(own, git=GIT),
         )
     with pytest.raises(GitError):
         service.changes(
@@ -1039,8 +1043,7 @@ def test_the_service_gives_the_same_answer_as_the_command(own: Path) -> None:
             commit=None,
             head=None,
             host=FakeHost("2" * 40),
-            root=own,
-            git=GIT,
+            open_clone=lambda: GitRepository(own, git=GIT),
         )
 
 
