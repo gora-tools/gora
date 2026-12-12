@@ -1,20 +1,11 @@
 name: docs
 
 # The docs checks — ls-lint, markdownlint-cli2 and adr-guard — through the same command the
-# host runs, .github/doc-lint.sh, against the pull request's base. It reports; the owner
-# decides: this is not a required check.
+# host runs, .github/doc-lint.sh, against the pull request's base. They run on every pull
+# request, so that a repository's ruleset can require them; whether they are required is that
+# ruleset's decision (ADR 0047).
 on:
   pull_request:
-    paths:
-      - "**/*.md"
-      - "docs/**"
-      - ".claude/**"
-      - ".lint-exceptions"
-      - ".ls-lint.yml"
-      - ".markdownlint-cli2.yaml"
-      - ".github/doc-lint.sh"
-      - ".github/adr-guard.py"
-      - ".github/workflows/docs.yml"
 
 concurrency:
   group: docs-${{ github.event.pull_request.number }}
