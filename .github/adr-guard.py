@@ -43,7 +43,8 @@ DOT = "·"
 
 LAID = ".github/doc-lint.sh"
 
-# A reference takes three or four digits (gora writes ADR-007) and is compared by value.
+# A reference takes three or four digits (ADR-007 and ADR-0007 both name 0007) and is compared
+# by value.
 NUMBER = re.compile(r"(?:ADR[- ]?)?(?<!\d)(\d{3,4})(?!\d)", re.IGNORECASE)
 SUPERSEDED = re.compile(r"^superseded by\s+\[?(?:ADR[- ]?)?(\d{3,4})(?!\d)", re.IGNORECASE)
 AMENDED = re.compile(r"^\s*Amended by\s+(?:ADR[- ]?)?(\d{3,4})(?!\d)", re.IGNORECASE)

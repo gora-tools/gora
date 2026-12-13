@@ -3,7 +3,7 @@ name: docs
 # The docs checks — ls-lint, markdownlint-cli2 and adr-guard — through the same command the
 # host runs, .github/doc-lint.sh, against the pull request's base. They run on every pull
 # request, so that a repository's ruleset can require them; whether they are required is that
-# ruleset's decision (ADR 0047).
+# ruleset's decision.
 on:
   pull_request:
 
