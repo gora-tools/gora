@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# doc-lint.sh — the docs checks of this repository: the one command the host's Run gate and
-# CI (.github/workflows/docs.yml) both run.
+# doc-lint.sh — the docs checks of this repository: the one command a developer runs on their
+# machine and CI (.github/workflows/docs.yml) runs.
 #
 # Usage: bash .github/doc-lint.sh <base>    every check; adr-guard diffs against <base>
 #        bash .github/doc-lint.sh --paths   the checks of form only, printing each path they

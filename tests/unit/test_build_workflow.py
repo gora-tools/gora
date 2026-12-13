@@ -63,6 +63,11 @@ BUILDX = "docker/setup-buildx-action@"
 PREDICATE_ACTION = "./.github/actions/provenance-predicate"
 PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
 SECRET_READ = re.compile(r"secrets\s*[.\[]", re.I)
+# An explicit expression that names the run's own token as `github.token`. An action's default
+# `token` input and `toJSON(github)` stay outside it, as candidate.yml says of the first.
+TOKEN_READ = re.compile(r"""github\s*(?:\.\s*token\b|\[\s*['"]token['"]\s*\])""", re.I)
+GITHUB_TOKEN_NAME = "${{ github.token }}"
+POINTER_SCRIPT = "scripts/gate/build-pointer.sh"
 # A command of cosign that reaches the registry or the log, as a word of a script.
 COSIGN_CALL = re.compile(
     r"(?<![\w-])cosign\s+(?:sign|attest|verify-attestation|verify|tree|download)\b"
@@ -361,7 +366,9 @@ def environment_problems(p: Parsed) -> list[str]:
 
 def secrets_problems(p: Parsed) -> list[str]:
     """No `secrets:` key and no `inherit` in build.yml or in the caller's build job, and the one
-    expression that reads secrets is `secrets.GITHUB_TOKEN`, the `password` of a GHCR login."""
+    expression that reads secrets is `secrets.GITHUB_TOKEN`, the `password` of a GHCR login. The
+    explicit expressions that name the same token, `github.token`, are held too: the one allowed
+    is the `GHCR_TOKEN` of the env of the step that runs the build pointer's script."""
     bad = []
     caller = _jobs(p.candidate).get("build", {})
     for label, node in (("build.yml", p.build), ("candidate.yml's build", caller)):
@@ -379,6 +386,17 @@ def secrets_problems(p: Parsed) -> list[str]:
             ):
                 bad.append(
                     f"secrets: {'/'.join(path)} reads secrets, and is no GHCR login's password"
+                )
+        if isinstance(value, str) and TOKEN_READ.search(value):
+            step = _step_at(p.build, path)
+            if not (
+                path[-2:] == ("env", "GHCR_TOKEN")
+                and value == GITHUB_TOKEN_NAME
+                and POINTER_SCRIPT in str(step.get("run", ""))
+            ):
+                bad.append(
+                    f"secrets: {'/'.join(path)} reads the run's token, and is no GHCR_TOKEN of the "
+                    "build pointer's step"
                 )
     for _, value in _walk(caller):
         if isinstance(value, str) and SECRET_READ.search(value):
@@ -512,6 +530,7 @@ def evidence_problems(p: Parsed) -> list[str]:
         "sign": _one(after, _runs("cosign sign --yes")),
         "predicate": _one(after, _uses(PREDICATE_ACTION)),
         "attest-provenance": _one(after, _runs("attest --yes --type slsaprovenance1")),
+        "pointer": _one(after, _runs(POINTER_SCRIPT)),
         "summary": _one(after, _runs("GITHUB_STEP_SUMMARY")),
     }
     missing = [name for name, found in wanted_after.items() if found is None]
@@ -535,6 +554,15 @@ def evidence_problems(p: Parsed) -> list[str]:
         PREDICATE_FILE
     ):
         bad.append("evidence: the provenance attested is not the file the predicate action wrote")
+    pointer = after[wanted_after["pointer"] or 0]
+    if _env(pointer) != {
+        "INDEX": INDEX,
+        "GHCR_USER": "${{ github.actor }}",
+        "GHCR_TOKEN": GITHUB_TOKEN_NAME,
+    }:
+        bad.append("evidence: the pointer step's env is not the index and the login's pair")
+    if f'{POINTER_SCRIPT} "$IMAGE" "$(git rev-parse HEAD)" "$INDEX"' not in str(pointer["run"]):
+        bad.append("evidence: the pointer is not of the checkout's commit and the index's digest")
     if _jobs(p.build).get("assemble", {}).get("outputs") != {"index": INDEX}:
         bad.append("evidence: the job assemble does not output the index it made")
     if any("--type cyclonedx" in script for script in _scripts(_jobs(p.build)["assemble"])):
@@ -739,6 +767,9 @@ def test_each_thing_the_checks_hold_is_found_at_all() -> None:
     assert {_with(step)["password"] for step in logins} == {GITHUB_TOKEN}
     reads = [text for text in _strings(parsed.build) if SECRET_READ.search(text)]
     assert reads == [GITHUB_TOKEN] * 3
+    # The explicit names of the same token: the build pointer's GHCR_TOKEN, and no other.
+    named = [text for text in _strings(parsed.build) if TOKEN_READ.search(text)]
+    assert named == [GITHUB_TOKEN_NAME]
     # The policy names the builder this workflow is, and the artifact is the one it builds.
     builder = parsed.policy["spec"]["builders"]["gora-build"]
     assert builder == {"issuer": ISSUER, "identity": IDENTITY}
@@ -800,6 +831,27 @@ def _swap_tree_and_evidence(text: str) -> str:
     tree = text[tree_at:].rstrip("\n")
     evidence = text[evidence_at:tree_at].rstrip("\n")
     return f"{text[:evidence_at]}{tree}\n\n{evidence}\n"
+
+
+POINTER_STEP_START = "      # The build pointer src-<commit>"
+POINTER_STEP_END = "      - name: Emit release identity\n"
+SIGN_INDEX_STEP = "      - name: Sign the index (keyless)\n"
+POINTER_ENV = (
+    "          INDEX: ${{ steps.assemble.outputs.index }}\n"
+    "          GHCR_USER: ${{ github.actor }}\n"
+    "          GHCR_TOKEN: ${{ github.token }}\n"
+)
+
+
+def _pointer_before_the_signature(text: str) -> str:
+    """Move the step that leaves the build pointer to before the signature of the index."""
+    assert text.count(POINTER_STEP_START) == 1 and text.count(POINTER_STEP_END) == 1
+    start, end = text.index(POINTER_STEP_START), text.index(POINTER_STEP_END)
+    step = text[start:end]
+    rest = text[:start] + text[end:]
+    assert rest.count(SIGN_INDEX_STEP) == 1
+    at = rest.index(SIGN_INDEX_STEP)
+    return rest[:at] + step + rest[at:]
 
 
 def _append(extra: str) -> Callable[[str], str]:
@@ -1060,6 +1112,22 @@ DEFECTS: list[Defect] = [
         ["secrets"],
     ),
     (
+        "the-run-s-token-by-name-in-another-step",
+        "build",
+        _replace(
+            "          MANIFEST: ${{ steps.build.outputs.manifest }}\n" + SIGN_MANIFEST,
+            "          MANIFEST: ${{ steps.build.outputs.manifest }}\n"
+            "          GHCR_TOKEN: ${{ github.token }}\n" + SIGN_MANIFEST,
+        ),
+        ["secrets"],
+    ),
+    (
+        "a-secret-in-the-pointer-step-s-env",
+        "build",
+        _replace(POINTER_ENV, POINTER_ENV + "          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"),
+        ["secrets", "evidence"],
+    ),
+    (
         "inherit-in-the-workflow",
         "build",
         _replace(
@@ -1290,6 +1358,18 @@ DEFECTS: list[Defect] = [
             "          tag: run-${{ github.run_id }}-${{ github.run_attempt }}\n",
             "          tag: 0.2.1-rc\n",
         ),
+        ["evidence"],
+    ),
+    (
+        "the-pointer-is-left-before-the-signature",
+        "build",
+        _pointer_before_the_signature,
+        ["evidence"],
+    ),
+    (
+        "the-pointer-is-of-the-event-s-commit",
+        "build",
+        _replace('"$(git rev-parse HEAD)"', '"$GITHUB_SHA"'),
         ["evidence"],
     ),
     # the SBOM floor

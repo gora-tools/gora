@@ -13,9 +13,10 @@ name: Build
 # rehearses (.github/actions/build-image); a signature on each platform manifest; provenance for each
 # platform manifest, from its build job; one CycloneDX SBOM for each platform manifest, attested;
 # then the index, assembled once, with a signature and provenance of its own, from the job that
-# assembles it. No registry tag names a version: the index carries one tag, a name of this run that
-# no one reads (the tool and the action that is reused need one); the digest is the identity and
-# `X.Y.Z-rc` is registration's (ADR-011).
+# assembles it. No registry tag names a version: the index carries two tags: a name of this run that
+# no one reads (the tool and the action that is reused need one), and the build pointer
+# `src-<commit>`, its last write, by which GORA finds the build (ADR-019 section 4); the digest is
+# the identity and `X.Y.Z-rc` is registration's (ADR-011).
 #
 # The tools come with their actions: sigstore/cosign-installer installs the cosign release its own
 # release carries and anchore/sbom-action runs the syft its own release carries; both are pinned
@@ -25,11 +26,14 @@ name: Build
 #
 # No job holds a GORA identity: no environment, no secret of the repository, no `secrets:` passed
 # by the caller. The one expression that reads secrets is the login to GHCR, the run's own token
-# with the job's permissions, as own-image.yml writes it. The App's key stays in the jobs `changes`
-# and `register` of candidate.yml, the job `reconcile` of stage-loop.yml and, until the Milestone 3
-# exit, the job `rehearse` of rehearsal.yml, and in no job of this file. tests/unit/test_build_workflow.py holds this
-# file's shape; it cannot run in a pull request, which is neither a push nor main and holds no
-# OIDC identity of a build, and its first live run is the push that merges it.
+# with the job's permissions, as own-image.yml writes it. The one expression that names the same
+# token as `github.token` is the build pointer's env, which reads the registry with the pair that
+# login gave it; the token still reaches every action of a job through its default `token` input,
+# as candidate.yml says. The App's key stays in the jobs `changes` and `register` of candidate.yml,
+# the job `reconcile` of stage-loop.yml and, until the Milestone 3 exit, the job `rehearse` of
+# rehearsal.yml, and in no job of this file. tests/unit/test_build_workflow.py holds this file's
+# shape; it cannot run in a pull request, which is neither a push nor main and holds no OIDC
+# identity of a build, and its first live run is the push that merges it.
 #
 # The job `verify` is temporary. It proves the first live run, as the pipeline verifies its own
 # artifact (TESTING rule 5), and uploads the verified evidence, the first statement GORA's own
@@ -208,8 +212,9 @@ jobs:
         uses: ./.github/actions/assemble-index
         with:
           image: ${{ inputs.image }}
-          # The one tag: a name for this run's index, which no one reads and which no later run
-          # reuses. The digest is the identity.
+          # This run's tag: a name for this run's index, which no one reads and which no later run
+          # reuses. The digest is the identity; the build pointer src-<commit> is written last, by
+          # the step "Leave the build pointer".
           tag: run-${{ github.run_id }}-${{ github.run_attempt }}
           records: ${{ runner.temp }}/records/record-*/record
 
@@ -233,6 +238,18 @@ jobs:
         run: |
           timeout 300 cosign attest --yes --type slsaprovenance1 \
             --predicate "$PREDICATE" "${IMAGE}@${INDEX}"
+
+      # The build pointer src-<commit> (ADR-019 section 4), the build's last write, after the
+      # index's signature and provenance, so that its publication means the build can be judged
+      # (ADR-0031 section 2). It never moves (L7, ADR-022 section 6): scripts/gate/build-pointer.sh
+      # writes it check-then-act and is red on a pointer to another digest. It reads the registry
+      # with the pair the login above gave ghcr.io, the run's actor and its own token.
+      - name: Leave the build pointer
+        env:
+          INDEX: ${{ steps.assemble.outputs.index }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: scripts/gate/build-pointer.sh "$IMAGE" "$(git rev-parse HEAD)" "$INDEX"
 
       - name: Emit release identity
         env:
