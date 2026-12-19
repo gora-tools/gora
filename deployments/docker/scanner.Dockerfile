@@ -17,7 +17,7 @@
 # Anchore's image is built from scratch: Grype and its CA certificates, no shell. The commands
 # below are therefore in exec form, and the image has no shell either.
 
-FROM ghcr.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
+FROM ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
 
 # Where the database lives in the image (GRYPE_DB_CACHE_DIR). Set before the download so that
 # the download goes there, and kept so that the scan reads it from there.
