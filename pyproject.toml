@@ -26,8 +26,8 @@ dependencies = [
 
 [project.optional-dependencies]
 api = [
-    "fastapi>=0.166.0",
-    "uvicorn[standard]>=0.56.0",
+    "fastapi>=0.168.1",
+    "uvicorn[standard]>=0.57.0",
 ]
 
 # Development tools, split by what reads them (ADR-021 section 4): `test` and `check`, neither
@@ -40,16 +40,16 @@ test = [
     "pytest-cov>=5.0",
     "pytest-timeout>=2.3",
     "jsonschema>=4.26.0",
-    "pyyaml>=6.0.4",
+    "pyyaml>=6.0.5",
     "trustme>=1.2.1",
 ]
 check = [
     { include-group = "test" },
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "mypy>=2.4.1",
     "types-PyYAML>=6.0",
     "types-jsonschema>=4.26.0.20261006",
-    "shellcheck-py>=0.10",
+    "shellcheck-py>=0.12.0.1",
     "import-linter>=2.17",
 ]
 # The build backend, one exact version locked with hashes like every other package. Every
