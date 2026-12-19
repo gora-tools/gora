@@ -18,7 +18,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.14-python3.12-trixie@sha256:f42716e9cc0b6f323deb669566317eb469baac62688966b91a37a24441036218 AS linux-gate
 
-FROM moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c AS buildkit
+FROM moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c AS buildkit
 
 FROM registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469 AS registry
 
