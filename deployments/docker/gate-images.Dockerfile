@@ -16,7 +16,7 @@
 # crane:      the tool that moves the per-platform images between CI jobs as OCI layouts, copied
 #   out of this image the same way.
 
-FROM ghcr.io/astral-sh/uv:0.13.14-python3.12-trixie@sha256:f42716e9cc0b6f323deb669566317eb469baac62688966b91a37a24441036218 AS linux-gate
+FROM ghcr.io/astral-sh/uv:0.14.0-python3.12-trixie@sha256:9ae436dd0e186dd3cbe3243a80008e692411bf2aac115898d3835f2e8307f5df AS linux-gate
 
 FROM moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c AS buildkit
 
